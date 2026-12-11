@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 from torch.testing._internal.common_cuda import (
@@ -59,6 +60,22 @@ class TestCudaPrimaryCtx(TestCase):
             # Now after the device was set, the context should present in
             # CUDA 12, and in ROCm 7.14+ which matches the eager behavior.
             self.assertTrue(torch._C._cuda_hasPrimaryContext(0))
+
+    @unittest.skipIf(not TEST_MULTIGPU, "only one GPU detected")
+    def test_stream_context_does_not_initialize_previous_device(self):
+        stream = torch.Stream(device="cuda:1")
+        self.assertFalse(torch._C._cuda_hasPrimaryContext(0))
+
+        def use_stream():
+            self.assertEqual(torch.cuda.current_device(), 0)
+            with stream:
+                self.assertEqual(torch.cuda.current_device(), 1)
+            self.assertEqual(torch.cuda.current_device(), 0)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(use_stream).result()
+
+        self.assertFalse(torch._C._cuda_hasPrimaryContext(0))
 
     @unittest.skipIf(not TEST_MULTIGPU, "only one GPU detected")
     def test_str_repr(self):
