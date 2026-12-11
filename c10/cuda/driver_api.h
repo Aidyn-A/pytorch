@@ -114,6 +114,7 @@
   _(cuCtxGetCurrent, 12000)                        \
   _(cuCtxGetDevice, 12000)                         \
   _(cuCtxSetCurrent, 12000)                        \
+  _(cuStreamGetCtx, 12000)                         \
   _(cuDeviceGet, 12000)                            \
   _(cuDeviceGetAttribute, 12000)                   \
   _(cuMemGetAddressRange, 12000)                   \

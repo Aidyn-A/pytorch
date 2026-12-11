@@ -561,10 +561,10 @@ at::IValue LegacyEvent::toIValue() const {
 
 double LegacyEvent::cudaElapsedUs(const LegacyEvent& e) const {
   TORCH_CHECK(e.hasCuda() && hasCuda(), "Events were not recorded for CUDA");
-  TORCH_CHECK(
-      e.device() == device(),
-      c10::str(
-          "Events are not on the same device: ", e.device(), " vs ", device()));
+  // CUDA events on different devices have no comparable timestamps.
+  if (e.device() != device()) {
+    return 0;
+  }
   if (isRemote() && e.isRemote()) {
     // validate that cuda_us_ has been set properly.
     TORCH_INTERNAL_ASSERT(cuda_us_ >= 0 && e.cuda_us_ >= 0);

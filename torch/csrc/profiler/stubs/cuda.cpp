@@ -91,6 +91,9 @@ struct CUDAMethods : public ProfilerStubs {
       const ProfilerVoidEventStub* event2_) const override {
     const auto* event = static_cast<const ProfilerCUDAEvent*>(event_->get());
     const auto* event2 = static_cast<const ProfilerCUDAEvent*>(event2_->get());
+    if (event->device != event2->device) {
+      return 0;
+    }
     c10::cuda::OptionalCUDAGuard guard;
     if (c10::cuda::current_context_device() != event->device) {
       guard.set_index(event->device);

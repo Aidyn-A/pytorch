@@ -2,8 +2,12 @@
 #include <c10/cuda/CUDAFunctions.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
+#ifndef USE_ROCM
+#include <c10/cuda/driver_api.h>
+#endif
 #include <c10/util/CallOnce.h>
 #include <c10/util/Exception.h>
+#include <c10/util/ScopeExit.h>
 #include <c10/util/irange.h>
 
 #include <array>
@@ -280,8 +284,31 @@ void CUDAStream::synchronize() const {
 }
 
 bool CUDAStream::is_capturing() const {
+  const auto raw_stream = stream();
+#ifndef USE_ROCM
+  if (streamIdType(id()).isExt()) {
+    auto* driver = DriverAPI::get();
+    CUcontext context = nullptr;
+    CUcontext stream_context = nullptr;
+    C10_CUDA_DRIVER_CHECK(driver->cuCtxGetCurrent_(&context));
+    C10_CUDA_DRIVER_CHECK(driver->cuStreamGetCtx_(raw_stream, &stream_context));
+    auto restore_context = c10::make_scope_exit([&] {
+      if (context != stream_context) {
+        C10_CUDA_DRIVER_CHECK_WARN(
+            driver->cuCtxSetCurrent_(context), "restoring CUDA context");
+      }
+    });
+    if (context != stream_context) {
+      C10_CUDA_DRIVER_CHECK(driver->cuCtxSetCurrent_(stream_context));
+    }
+    cudaStreamCaptureStatus status{cudaStreamCaptureStatusNone};
+    C10_CUDA_CHECK(cudaStreamIsCapturing(raw_stream, &status));
+    return status != cudaStreamCaptureStatusNone;
+  }
+#endif
   const auto context_device = current_context_device();
-  if (context_device != device_index() && !hasPrimaryContext(device_index())) {
+  if (!raw_stream && context_device != device_index() &&
+      !hasPrimaryContext(device_index())) {
     return false;
   }
   OptionalDeviceGuard guard;
@@ -289,7 +316,7 @@ bool CUDAStream::is_capturing() const {
     guard.reset_device(stream_.device());
   }
   cudaStreamCaptureStatus status{cudaStreamCaptureStatusNone};
-  C10_CUDA_CHECK(cudaStreamIsCapturing(stream(), &status));
+  C10_CUDA_CHECK(cudaStreamIsCapturing(raw_stream, &status));
   return status != cudaStreamCaptureStatusNone;
 }
 

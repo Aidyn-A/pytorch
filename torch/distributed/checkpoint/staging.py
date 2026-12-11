@@ -1,7 +1,7 @@
 import os
 import tempfile
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, cast
@@ -176,7 +176,7 @@ class DefaultStager(AsyncStager):
             pin_memory=config.use_pinned_memory, share_memory=config.use_shared_memory
         )
         self._staging_executor = None
-        self._staging_stream: torch.Stream | None = None
+        self._staging_streams: dict[torch.device, torch.Stream] = {}
         if self._config.use_async_staging:
             self._staging_executor = ThreadPoolExecutor(max_workers=1)
 
@@ -219,6 +219,7 @@ class DefaultStager(AsyncStager):
 
     def _stage(self, state_dict: STATE_DICT_TYPE, **kwargs: Any) -> STATE_DICT_TYPE:
         if self._config.use_non_blocking_copy:
+            devices = set()
             if self._config.use_async_staging:
                 devices = {
                     t.device
@@ -226,16 +227,11 @@ class DefaultStager(AsyncStager):
                     if isinstance(t, torch.Tensor)
                     and t.device.type not in ("cpu", "meta")
                 }
-                if len(devices) == 1:
-                    device = next(iter(devices))
-                    stream = self._staging_stream
-                    if stream is None or stream.device != device:
-                        self._staging_stream = torch.Stream(device=device)
-            with (
-                self._staging_stream
-                if self._staging_stream is not None
-                else nullcontext()
-            ):
+            with ExitStack() as stack:
+                for device in devices:
+                    if device not in self._staging_streams:
+                        self._staging_streams[device] = torch.Stream(device=device)
+                    stack.enter_context(self._staging_streams[device])
                 state_dict = self._state_dict_stager.stage(
                     state_dict, non_blocking=True
                 )
