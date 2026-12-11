@@ -108,12 +108,7 @@ class C10_CUDA_API CUDAStream {
 
   void synchronize() const;
 
-  bool is_capturing() const {
-    DeviceGuard guard{stream_.device()};
-    cudaStreamCaptureStatus status{cudaStreamCaptureStatusNone};
-    C10_CUDA_CHECK(cudaStreamIsCapturing(stream(), &status));
-    return status != cudaStreamCaptureStatusNone;
-  }
+  bool is_capturing() const;
 
   int priority() const {
     DeviceGuard guard{stream_.device()};
@@ -155,11 +150,17 @@ class C10_CUDA_API CUDAStream {
     // Note: this returns the range of priority **supported by PyTorch**, not
     // the range of priority **supported by CUDA**. The former is a subset of
     // the latter.
+    OptionalDeviceGuard guard;
+    if (!current_context_device()) {
+      if (auto device = getDeviceIndexWithPrimaryContext()) {
+        guard.reset_device(Device(DeviceType::CUDA, *device));
+      }
+    }
     int least_priority = 0, greatest_priority = 0;
     C10_CUDA_CHECK(
         cudaDeviceGetStreamPriorityRange(&least_priority, &greatest_priority));
 #ifdef USE_ROCM
-    // See Note [HIP stream priorities]
+    // HIP uses priorities 1=low, 0=default, -1=high; CUDA uses 0=default.
     TORCH_INTERNAL_ASSERT(
         least_priority == 1, "Unexpected HIP stream priority range");
     least_priority = 0;

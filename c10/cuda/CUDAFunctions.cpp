@@ -2,12 +2,44 @@
 #include <c10/cuda/CUDAFunctions.h>
 #include <c10/cuda/CUDAGraphsC10Utils.h>
 #include <c10/cuda/CUDAGuard.h>
+#ifndef USE_ROCM
+#include <c10/cuda/driver_api.h>
+#endif
 #include <c10/macros/Macros.h>
 #include <c10/util/WaitCounter.h>
 
 #include <limits>
 
 namespace c10::cuda {
+
+std::optional<DeviceIndex> current_context_device() {
+#ifdef USE_ROCM
+  hipCtx_t context = nullptr;
+  auto err = hipCtxGetCurrent(&context);
+  if (err == hipErrorNotInitialized) {
+    return std::nullopt;
+  }
+  C10_CUDA_CHECK(err);
+#else
+  auto* driver = DriverAPI::get();
+  CUcontext context = nullptr;
+  auto err = driver->cuCtxGetCurrent_(&context);
+  if (err == CUDA_ERROR_NOT_INITIALIZED) {
+    return std::nullopt;
+  }
+  C10_CUDA_DRIVER_CHECK(err);
+#endif
+  if (!context) {
+    return std::nullopt;
+  }
+  int device = -1;
+#ifdef USE_ROCM
+  C10_CUDA_CHECK(hipCtxGetDevice(&device));
+#else
+  C10_CUDA_DRIVER_CHECK(driver->cuCtxGetDevice_(&device));
+#endif
+  return static_cast<DeviceIndex>(device);
+}
 
 namespace {
 // returns -1 on failure
@@ -314,10 +346,8 @@ DeviceIndex ExchangeDevice(DeviceIndex to_device) {
   return cur_device;
 }
 
-// Return the runtime's current device. If to_device is already current, return
-// without changing the deferred index. Otherwise, call cudaSetDevice if
-// to_device has a primary context, or save to_device as the deferred index if
-// it does not. Calling cudaSetDevice here leaves any deferred index unchanged.
+// Return the runtime's current device and restore to_device without creating
+// its primary context. A warm target clears any previously deferred device.
 DeviceIndex MaybeExchangeDevice(DeviceIndex to_device) {
   int tmp_cur_device = -1;
   C10_CUDA_CHECK(cudaGetDevice(&tmp_cur_device));
@@ -328,10 +358,11 @@ DeviceIndex MaybeExchangeDevice(DeviceIndex to_device) {
       tmp_cur_device);
   auto cur_device = static_cast<DeviceIndex>(tmp_cur_device);
   if (to_device == tmp_cur_device) {
+    deferredDeviceIndex = -1;
     return cur_device;
   }
   if (hasPrimaryContext(to_device)) {
-    C10_CUDA_CHECK(cudaSetDevice(to_device));
+    C10_CUDA_CHECK(c10::cuda::SetDevice(to_device));
   } else {
     deferredDeviceIndex = to_device;
   }

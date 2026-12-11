@@ -158,6 +158,7 @@ CUDA_STUB4(cuOccupancyMaxActiveBlocksPerMultiprocessor, int *, CUfunction, int, 
 CUDA_STUB2(cuGetErrorString, CUresult, const char **)
 CUDA_STUB1(cuCtxGetCurrent, CUcontext *)
 CUDA_STUB1(cuCtxSetCurrent, CUcontext)
+CUDA_STUB2(cuStreamGetCtx, CUstream, CUcontext *)
 CUDA_STUB1(cuModuleUnload, CUmodule)
 CUDA_STUB3(cuDevicePrimaryCtxGetState, CUdevice, unsigned int *, int *)
 CUDA_STUB2(cuDevicePrimaryCtxRetain, CUcontext *, CUdevice)

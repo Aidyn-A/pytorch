@@ -167,7 +167,7 @@ class InlineDeviceGuard {
       current_device_ = device;
     } else {
       // Destruct and reconstruct the DeviceGuard in place
-      impl_.setDevice(original_device_);
+      impl_.uncheckedSetDevice(original_device_);
       impl_ = !impl ? VirtualGuardImpl(device.type()) : VirtualGuardImpl(impl);
       original_device_ = impl_.exchangeDevice(device);
       current_device_ = device;

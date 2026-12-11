@@ -1700,12 +1700,13 @@ class graph:
         if not _is_mem_pool(pool):
             pool = _get_pool_id(pool)
         self.pool: tuple[()] | tuple[_GraphPool] = () if pool is None else (pool,)
-        self.capture_stream = (
+        capture_stream = (
             stream if stream is not None else self.__class__.default_capture_stream
         )
-        if self.capture_stream is None:
+        if capture_stream is None:
             raise AssertionError("capture_stream must not be None")
-        self.stream_ctx = torch.cuda.stream(self.capture_stream)
+        self.capture_stream = capture_stream
+        self.stream_ctx = torch.cuda.stream(capture_stream)
         self.cuda_graph = cuda_graph
         self.capture_error_mode = capture_error_mode
         self._enable_annotations = enable_annotations
@@ -1713,7 +1714,7 @@ class graph:
 
     def __enter__(self) -> None:
         # Free as much memory as we can for the graph
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(self.capture_stream.device)
 
         if torch.compiler.config.force_cudagraph_gc:
             # Originally we unconditionally garbage collected here. On one hand

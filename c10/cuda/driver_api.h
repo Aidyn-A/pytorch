@@ -111,6 +111,9 @@
 // PyTorch.
 
 #define C10_LIBCUDA_DRIVER_API_REQUIRED(_)         \
+  _(cuCtxGetCurrent, 12000)                        \
+  _(cuCtxGetDevice, 12000)                         \
+  _(cuCtxSetCurrent, 12000)                        \
   _(cuDeviceGet, 12000)                            \
   _(cuDeviceGetAttribute, 12000)                   \
   _(cuMemGetAddressRange, 12000)                   \
@@ -143,10 +146,8 @@
 #if defined(CUDA_VERSION) && (CUDA_VERSION >= 12080)
 #define C10_LIBCUDA_DRIVER_API_12_8(_)  \
   _(cuCtxFromGreenCtx, 12080)           \
-  _(cuCtxGetCurrent, 12080)             \
   _(cuCtxPopCurrent, 12080)             \
   _(cuCtxPushCurrent, 12080)            \
-  _(cuCtxSetCurrent, 12080)             \
   _(cuGreenCtxCreate, 12080)            \
   _(cuGreenCtxDestroy, 12080)           \
   _(cuGreenCtxStreamCreate, 12080)      \

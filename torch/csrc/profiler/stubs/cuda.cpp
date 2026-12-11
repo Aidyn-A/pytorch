@@ -41,35 +41,64 @@ static void cudaCheck(cudaError_t result, const char* file, int line) {
 }
 #define TORCH_CUDA_CHECK(result) cudaCheck(result, __FILE__, __LINE__);
 
+struct ProfilerCUDAEvent {
+  explicit ProfilerCUDAEvent(c10::DeviceIndex device_index)
+      : device(device_index) {
+    TORCH_CUDA_CHECK(cudaEventCreate(&event));
+  }
+
+  ~ProfilerCUDAEvent() {
+    c10::cuda::OptionalCUDAGuard guard;
+    if (c10::cuda::current_context_device() != device) {
+      guard.set_index(device);
+    }
+    TORCH_CUDA_CHECK(cudaEventDestroy(event));
+  }
+
+  cudaEvent_t event = nullptr;
+  c10::DeviceIndex device;
+};
+
 struct CUDAMethods : public ProfilerStubs {
   void record(
       c10::DeviceIndex* device,
       ProfilerVoidEventStub* event,
       int64_t* cpu_ns) const override {
-    if (device) {
-      TORCH_CUDA_CHECK(c10::cuda::GetDevice(device));
+    auto context_device = c10::cuda::current_context_device();
+    at::cuda::OptionalCUDAGuard guard;
+    if (!context_device) {
+      context_device = c10::cuda::getDeviceIndexWithPrimaryContext();
+      if (context_device) {
+        guard.set_index(*context_device);
+      }
     }
-    CUevent_st* cuda_event_ptr{nullptr};
-    TORCH_CUDA_CHECK(cudaEventCreate(&cuda_event_ptr));
-    *event = std::shared_ptr<CUevent_st>(cuda_event_ptr, [](CUevent_st* ptr) {
-      TORCH_CUDA_CHECK(cudaEventDestroy(ptr));
-    });
-    auto stream = at::cuda::getCurrentCUDAStream();
+    const auto index =
+        context_device ? *context_device : c10::cuda::current_device();
+    if (device) {
+      *device = index;
+    }
+    auto cuda_event = std::make_shared<ProfilerCUDAEvent>(index);
+    auto stream = at::cuda::getCurrentCUDAStream(index);
     if (cpu_ns) {
       *cpu_ns = c10::getTime();
     }
-    TORCH_CUDA_CHECK(cudaEventRecord(cuda_event_ptr, stream));
+    TORCH_CUDA_CHECK(cudaEventRecord(cuda_event->event, stream));
+    *event = std::move(cuda_event);
   }
 
   float elapsed(
       const ProfilerVoidEventStub* event_,
       const ProfilerVoidEventStub* event2_) const override {
-    auto event = (const ProfilerEventStub*)event_;
-    auto event2 = (const ProfilerEventStub*)event2_;
-    TORCH_CUDA_CHECK(cudaEventSynchronize(event->get()));
-    TORCH_CUDA_CHECK(cudaEventSynchronize(event2->get()));
+    const auto* event = static_cast<const ProfilerCUDAEvent*>(event_->get());
+    const auto* event2 = static_cast<const ProfilerCUDAEvent*>(event2_->get());
+    c10::cuda::OptionalCUDAGuard guard;
+    if (c10::cuda::current_context_device() != event->device) {
+      guard.set_index(event->device);
+    }
+    TORCH_CUDA_CHECK(cudaEventSynchronize(event->event));
+    TORCH_CUDA_CHECK(cudaEventSynchronize(event2->event));
     float ms = 0;
-    TORCH_CUDA_CHECK(cudaEventElapsedTime(&ms, event->get(), event2->get()));
+    TORCH_CUDA_CHECK(cudaEventElapsedTime(&ms, event->event, event2->event));
     // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-avoid-magic-numbers,cppcoreguidelines-narrowing-conversions)
     return ms * 1000.0;
   }

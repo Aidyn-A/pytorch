@@ -574,8 +574,9 @@ class GreenContext:
                 "context! Creating a primary context...",
                 stacklevel=2,
             )
-            # pyrefly: ignore [missing-attribute]
-            _check_cuda_bindings(_rt.cudaFree(0))
+            with torch.cuda.device(device_id):
+                # pyrefly: ignore [missing-attribute]
+                _check_cuda_bindings(_rt.cudaFree(0))
 
         # pyrefly: ignore [missing-attribute]
         device = _check_cuda_bindings(_drv.cuDeviceGet(device_id))

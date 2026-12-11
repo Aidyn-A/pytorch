@@ -3,6 +3,7 @@
 #include <ATen/Context.h>
 #include <ATen/cuda/Exceptions.h>
 #include <ATen/cuda/nvrtc_stub/ATenNVRTC.h>
+#include <c10/cuda/CUDAFunctions.h>
 #include <torch/csrc/autograd/python_variable.h>
 #include <torch/csrc/inductor/static_launcher/common.h>
 #include <torch/csrc/inductor/static_launcher/cuda.h>
@@ -616,6 +617,7 @@ PyObject* launch_kernel(PyObject* /*self*/, PyObject* args) {
     // No need to do any work if we're outside of grid bounds
     Py_RETURN_NONE;
   }
+  cudaStream_t cudaStream = reinterpret_cast<cudaStream_t>(stream); // NOLINT
   CUcontext pctx = nullptr;
 #if defined(USE_ROCM)
   AT_CUDA_DRIVER_CHECK(hipCtxGetCurrent(&pctx));
@@ -625,20 +627,26 @@ PyObject* launch_kernel(PyObject* /*self*/, PyObject* args) {
 
   if (!pctx) {
     // Ensure device context exists
-    CUdevice device = 0;
 #if defined(USE_ROCM)
-    AT_CUDA_DRIVER_CHECK(hipDeviceGet(&device, 0));
+    CUdevice device = 0;
+    AT_CUDA_DRIVER_CHECK(hipDeviceGet(&device, c10::cuda::current_device()));
     AT_CUDA_DRIVER_CHECK(hipDevicePrimaryCtxRetain(&pctx, device));
     AT_CUDA_DRIVER_CHECK(hipCtxSetCurrent(pctx));
 #else
-    AT_CUDA_DRIVER_CHECK(nvrtc().cuDeviceGet(&device, 0));
-    AT_CUDA_DRIVER_CHECK(nvrtc().cuDevicePrimaryCtxRetain(&pctx, device));
+    if (cudaStream && cudaStream != CU_STREAM_LEGACY &&
+        cudaStream != CU_STREAM_PER_THREAD) {
+      AT_CUDA_DRIVER_CHECK(nvrtc().cuStreamGetCtx(cudaStream, &pctx));
+    } else {
+      CUdevice device = 0;
+      AT_CUDA_DRIVER_CHECK(
+          nvrtc().cuDeviceGet(&device, c10::cuda::current_device()));
+      AT_CUDA_DRIVER_CHECK(nvrtc().cuDevicePrimaryCtxRetain(&pctx, device));
+    }
     AT_CUDA_DRIVER_CHECK(nvrtc().cuCtxSetCurrent(pctx));
 
 #endif
   }
   CUfunction func = reinterpret_cast<CUfunction>(func_ptr); // NOLINT
-  cudaStream_t cudaStream = reinterpret_cast<cudaStream_t>(stream); // NOLINT
   auto num_args = std::strlen(argTypes);
   // Kernels with no arguments should just pass nullptr to cuLaunchKernel
   if (num_args == 0) {

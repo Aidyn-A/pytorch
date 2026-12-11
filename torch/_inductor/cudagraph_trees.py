@@ -691,8 +691,8 @@ def _use_cuda_memory_pool_manager(
     because this manager will not preserve a reference to the pool which keeps it alive.
     """
     allocator = tree_backend.get_allocator_interface()
-    torch.accelerator.synchronize()
-    stream.wait_stream(torch.accelerator.current_stream())
+    torch.accelerator.synchronize(device)
+    stream.wait_stream(torch.accelerator.current_stream(device))
 
     with stream, torch.device(device):
         # Begin allocate to mem pool for all memory allocation on the current thread.
@@ -705,7 +705,7 @@ def _use_cuda_memory_pool_manager(
             allocator.end_allocate_to_pool(device, mem_pool)
             allocator.release_pool(device, mem_pool)
 
-    torch.accelerator.current_stream().wait_stream(stream)
+    torch.accelerator.current_stream(device).wait_stream(stream)
 
 
 @contextlib.contextmanager

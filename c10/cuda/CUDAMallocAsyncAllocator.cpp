@@ -178,7 +178,6 @@ inline void lazy_init_device(c10::DeviceIndex device) {
         UsageStream(dufs.stream(), dufs.device_index());
 
     pytorch_used_bytes[device] = 0;
-    pytorch_memory_limits[device] = UINT64_MAX;
 
     devs_initialized_flags[device] = true;
   }
@@ -468,7 +467,7 @@ struct CudaMallocAsyncAllocator : public CUDAAllocator {
       devs_initialized_flags.resize(dev_count, false);
       dummy_unifying_free_streams.resize(dev_count);
       pytorch_used_bytes.resize(dev_count);
-      pytorch_memory_limits.resize(dev_count);
+      pytorch_memory_limits.resize(dev_count, UINT64_MAX);
       return true;
     }(dev_count);
     (void)called;
@@ -486,14 +485,13 @@ struct CudaMallocAsyncAllocator : public CUDAAllocator {
   double getMemoryFraction(c10::DeviceIndex device) override {
     std::lock_guard<std::mutex> lk(general_mutex);
     assertValidDevice(device);
-    CUDAGuard g(device);
-    lazy_init_device(device);
-
-    size_t device_free = 0;
-    size_t device_total = 0;
-    C10_CUDA_CHECK(cudaMemGetInfo(&device_free, &device_total));
+    if (pytorch_memory_limits[device] == UINT64_MAX) {
+      return 1.0;
+    }
+    cudaDeviceProp prop{};
+    C10_CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
     return static_cast<double>(pytorch_memory_limits[device]) /
-        static_cast<double>(device_total);
+        static_cast<double>(prop.totalGlobalMem);
   }
 
   void setMemoryFraction(double fraction, c10::DeviceIndex device) override {
@@ -505,18 +503,10 @@ struct CudaMallocAsyncAllocator : public CUDAAllocator {
 
     std::lock_guard<std::mutex> lk(general_mutex);
     assertValidDevice(device);
-    CUDAGuard g(device);
-    // Should setMemoryFraction be allowed to trigger a full device context and
-    // pool-creating lazy_init_device, or should we simply assert this device is
-    // already initialized, ie
-    // TORCH_CHECK(devs_initialized_flags[device], ...)?
-    lazy_init_device(device);
-
-    size_t device_free = 0;
-    size_t device_total = 0;
-    C10_CUDA_CHECK(cudaMemGetInfo(&device_free, &device_total));
-    pytorch_memory_limits[device] =
-        static_cast<uint64_t>(fraction * static_cast<double>(device_total));
+    cudaDeviceProp prop{};
+    C10_CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
+    pytorch_memory_limits[device] = static_cast<uint64_t>(
+        fraction * static_cast<double>(prop.totalGlobalMem));
 
     // Alternative: Instead of a manual hard limit, we could use
     // cudaMemPoolSetAttribute(mempool, cudaMemPoolAttrReleaseThreshold,
@@ -840,7 +830,11 @@ struct CudaMallocAsyncAllocator : public CUDAAllocator {
   }
 
   void resetPeakStats(c10::DeviceIndex device) override {
+    std::lock_guard<std::mutex> lk(general_mutex);
     assertValidDevice(device);
+    if (!devs_initialized_flags[device]) {
+      return;
+    }
 
     CUDAGuard g(device);
     cudaMemPool_t mempool = nullptr;

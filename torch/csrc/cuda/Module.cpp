@@ -10,6 +10,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/util/Exception.h>
 #include <c10/util/Logging.h>
+#include <c10/util/ScopeExit.h>
 #include <c10/util/UniqueVoidPtr.h>
 #include <pybind11/pytypes.h>
 #include <torch/csrc/utils/python_arg_parser.h>
@@ -30,6 +31,9 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAFunctions.h>
 #include <ATen/cuda/CUDAGraphsUtils.cuh>
+#ifndef USE_ROCM
+#include <c10/cuda/driver_api.h>
+#endif
 
 #ifdef USE_NCCL
 #include <torch/csrc/cuda/python_nccl.h>
@@ -491,6 +495,44 @@ PyObject* THCPModule_cudaSynchronize(PyObject* _unused, PyObject* noargs) {
   HANDLE_TH_ERRORS {
     pybind11::gil_scoped_release no_gil;
     c10::cuda::device_synchronize();
+  }
+  Py_RETURN_NONE;
+  END_HANDLE_TH_ERRORS
+}
+
+PyObject* THCPModule_cudaSynchronizeAllDevices(
+    PyObject* _unused,
+    PyObject* noargs) {
+  HANDLE_TH_ERRORS
+  torch::utils::device_lazy_init(at::kCUDA);
+  {
+    py::gil_scoped_release no_gil;
+#ifdef USE_ROCM
+    hipCtx_t context = nullptr;
+    C10_CUDA_CHECK(hipCtxGetCurrent(&context));
+    auto restore_context = c10::make_scope_exit(
+        [&] { C10_CUDA_CHECK_WARN(hipCtxSetCurrent(context)); });
+#else
+    auto* driver = c10::cuda::DriverAPI::get();
+    CUcontext context = nullptr;
+    C10_CUDA_DRIVER_CHECK(driver->cuCtxGetCurrent_(&context));
+    auto restore_context = c10::make_scope_exit([&] {
+      C10_CUDA_DRIVER_CHECK_WARN(
+          driver->cuCtxSetCurrent_(context), "restoring CUDA context");
+    });
+#endif
+    // A current nonprimary context may also have outstanding work.
+    if (context) {
+      C10_CUDA_CHECK(cudaDeviceSynchronize());
+    }
+    c10::cuda::OptionalCUDAGuard guard;
+    for (const auto device : c10::irange(c10::cuda::device_count())) {
+      if (c10::cuda::hasPrimaryContext(device)) {
+        guard.set_index(device);
+        C10_CUDA_CHECK(c10::cuda::SetDevice(device, /*force=*/true));
+        c10::cuda::device_synchronize();
+      }
+    }
   }
   Py_RETURN_NONE;
   END_HANDLE_TH_ERRORS
@@ -2726,6 +2768,10 @@ static struct PyMethodDef _THCPModule_methods[] = {
      METH_NOARGS,
      nullptr},
     {"_cuda_synchronize", THCPModule_cudaSynchronize, METH_NOARGS, nullptr},
+    {"_cuda_synchronizeAllDevices",
+     THCPModule_cudaSynchronizeAllDevices,
+     METH_NOARGS,
+     nullptr},
     {"_cuda_ipc_collect", THCPModule_cudaIPCCollect, METH_NOARGS, nullptr},
     {"_cuda_sleep", THCPModule_cudaSleep, METH_O, nullptr},
     {"_cuda_set_sync_debug_mode",

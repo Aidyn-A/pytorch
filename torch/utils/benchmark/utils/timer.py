@@ -16,7 +16,10 @@ __all__ = ["Timer", "timer", "Language"]
 
 def timer() -> float:
     if torch.accelerator.is_available():
-        torch.accelerator.synchronize()
+        if torch.accelerator.current_accelerator() == torch.device("cuda"):
+            torch._C._cuda_synchronizeAllDevices()
+        else:
+            torch.accelerator.synchronize()
     return timeit.default_timer()
 
 

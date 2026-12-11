@@ -964,6 +964,9 @@ class StreamContext:
         # and destination device
         if self.src_prev_stream.device != cur_stream.device:  # type: ignore[union-attr]
             torch.cuda.set_stream(self.dst_prev_stream)  # type: ignore[arg-type]
+        _maybe_exchange_device(
+            _get_device_index(self.src_prev_stream.device)  # type: ignore[union-attr]
+        )
         torch.cuda.set_stream(self.src_prev_stream)  # type: ignore[arg-type]
 
 

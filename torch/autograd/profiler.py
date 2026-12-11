@@ -430,7 +430,9 @@ class profile:
             return
         if self.use_device and hasattr(torch, self.use_device):
             device_module = getattr(torch, self.use_device)
-            if hasattr(device_module, "synchronize"):
+            if self.use_device == "cuda":
+                torch._C._cuda_synchronizeAllDevices()
+            elif hasattr(device_module, "synchronize"):
                 device_module.synchronize()
 
         if self._function_events and self.acc_events:
@@ -1190,7 +1192,7 @@ class emit_nvtx:
         if self.entered:
             raise RuntimeError("NVTX annotation context manager is not reentrant")
         self.entered = True
-        torch.cuda.synchronize()
+        torch._C._cuda_synchronizeAllDevices()
         _run_on_profiler_start()
         _enable_profiler(
             ProfilerConfig(
@@ -1209,7 +1211,7 @@ class emit_nvtx:
     def __exit__(self, exc_type, exc_val, exc_tb):
         if not self.enabled:
             return
-        torch.cuda.synchronize()
+        torch._C._cuda_synchronizeAllDevices()
         _disable_profiler()
         _run_on_profiler_stop()
         return False

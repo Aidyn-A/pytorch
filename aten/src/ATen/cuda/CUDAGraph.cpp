@@ -78,7 +78,7 @@ CUDAGraph::CUDAGraph(bool keep_graph)
 
 CUDAGraph::CUDAGraph(bool keep_graph, int64_t num_rng_states)
   // CUDAStreams may not be default-constructed.
-  : capture_stream_(at::cuda::getCurrentCUDAStream()),
+  : capture_stream_(at::cuda::getCurrentCUDAStream(at::cuda::current_device())),
     num_rng_states_(num_rng_states),
     keep_graph_(keep_graph) {
   TORCH_CHECK(num_rng_states >= 0, "num_rng_states must be nonnegative.");

@@ -176,21 +176,6 @@ void initGlobalStreamState() {
       "max number of gpus expected (",
       C10_COMPILE_TIME_MAX_GPUS,
       "). Increase that and recompile.");
-  int leastPriority = -1, greatestPriority = -1;
-  C10_CUDA_CHECK(
-      cudaDeviceGetStreamPriorityRange(&leastPriority, &greatestPriority));
-  // Note [HIP stream priorities]
-  // HIP stream priorities are 1=low, 0=default, -1=high which differs from CUDA
-  // which is 0=default, -1=high, -2=higher etc.
-  // Clamp leastPriority to 0 for HIP.
-#ifdef USE_ROCM
-  leastPriority = 0;
-#endif
-  // greatestPriority is negative
-  auto range = leastPriority - greatestPriority + 1;
-  max_stream_priorities = range >= c10::cuda::max_compile_time_stream_priorities
-      ? c10::cuda::max_compile_time_stream_priorities
-      : range;
 }
 
 // Init a single CUDA or HIP stream
@@ -290,6 +275,20 @@ void CUDAStream::synchronize() const {
   c10::cuda::stream_synchronize(stream());
 }
 
+bool CUDAStream::is_capturing() const {
+  const auto context_device = current_context_device();
+  if (context_device != device_index() && !hasPrimaryContext(device_index())) {
+    return false;
+  }
+  OptionalDeviceGuard guard;
+  if (context_device != device_index()) {
+    guard.reset_device(stream_.device());
+  }
+  cudaStreamCaptureStatus status{cudaStreamCaptureStatusNone};
+  C10_CUDA_CHECK(cudaStreamIsCapturing(stream(), &status));
+  return status != cudaStreamCaptureStatusNone;
+}
+
 // See Note [StreamId assignment]
 cudaStream_t CUDAStream::stream() const {
   c10::DeviceIndex device_index = stream_.device_index();
@@ -346,6 +345,18 @@ CUDAStream getStreamFromPool(const int priority, DeviceIndex device_index) {
     c10::cuda::SetTargetDevice();
   }
   check_gpu(device_index);
+  // Priority queries require a context; metadata-only stream getters do not.
+  static const auto init_priorities [[maybe_unused]] = [device_index] {
+    CUDAGuard guard(device_index);
+    int least = 0, greatest = 0;
+    C10_CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&least, &greatest));
+#ifdef USE_ROCM
+    least = 0;
+#endif
+    max_stream_priorities =
+        std::min(least - greatest + 1, max_compile_time_stream_priorities);
+    return true;
+  }();
 #if !defined(USE_ROCM)
   // See Note [HIP Lazy Streams]
   // CUDA-only: Initializes the stream pools (once)
@@ -359,8 +370,7 @@ CUDAStream getStreamFromPool(const int priority, DeviceIndex device_index) {
 }
 
 CUDAStream getStreamFromPool(const bool isHighPriority, DeviceIndex device) {
-  initCUDAStreamsOnce();
-  int priority = isHighPriority ? -max_stream_priorities + 1 : 0;
+  int priority = isHighPriority ? -max_compile_time_stream_priorities + 1 : 0;
   return getStreamFromPool(priority, device);
 }
 

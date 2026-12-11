@@ -64,6 +64,12 @@ void initCudartBindings(PyObject* module) {
         cudaError_t err;
         {
           py::gil_scoped_release no_gil;
+          c10::cuda::OptionalCUDAGuard guard;
+          if (!c10::cuda::current_context_device()) {
+            if (auto device = c10::cuda::getDeviceIndexWithPrimaryContext()) {
+              guard.set_index(*device);
+            }
+          }
           err = C10_CUDA_ERROR_HANDLED(
               // NOLINTNEXTLINE(performance-no-int-to-ptr)
               cudaHostRegister((void*)ptr, size, flags));
@@ -85,6 +91,12 @@ void initCudartBindings(PyObject* module) {
         cudaError_t err;
         {
           py::gil_scoped_release no_gil;
+          c10::cuda::OptionalCUDAGuard guard;
+          if (!c10::cuda::current_context_device()) {
+            if (auto device = c10::cuda::getDeviceIndexWithPrimaryContext()) {
+              guard.set_index(*device);
+            }
+          }
           // NOLINTNEXTLINE(performance-no-int-to-ptr)
           err = C10_CUDA_ERROR_HANDLED(cudaHostUnregister((void*)ptr));
         }

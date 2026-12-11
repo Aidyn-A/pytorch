@@ -54,6 +54,7 @@ namespace at::cuda {
   _(cuLaunchKernelEx)                            \
   _(cuCtxGetCurrent)                             \
   _(cuCtxSetCurrent)                             \
+  _(cuStreamGetCtx)                              \
   _(cuModuleUnload)                              \
   _(cuDevicePrimaryCtxGetState)                  \
   _(cuDevicePrimaryCtxRetain)                    \
