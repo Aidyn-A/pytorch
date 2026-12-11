@@ -7,7 +7,6 @@
 #endif
 #include <c10/util/CallOnce.h>
 #include <c10/util/Exception.h>
-#include <c10/util/ScopeExit.h>
 #include <c10/util/irange.h>
 
 #include <array>
@@ -259,12 +258,13 @@ CUDAStream CUDAStreamForId(DeviceIndex device_index, StreamId stream_id) {
 } // anonymous namespace
 
 bool CUDAStream::query() const {
-  if (!stream() && current_context_device() != device_index() &&
-      !hasPrimaryContext(device_index())) {
+  const auto raw_stream = stream();
+  if (!raw_stream && !hasPrimaryContext(device_index()) &&
+      current_context_device() != device_index()) {
     return true;
   }
   DeviceGuard guard{stream_.device()};
-  cudaError_t err = C10_CUDA_ERROR_HANDLED(cudaStreamQuery(stream()));
+  cudaError_t err = C10_CUDA_ERROR_HANDLED(cudaStreamQuery(raw_stream));
 
   if (err == cudaSuccess) {
     return true;
@@ -286,29 +286,17 @@ void CUDAStream::synchronize() const {
 bool CUDAStream::is_capturing() const {
   const auto raw_stream = stream();
 #ifndef USE_ROCM
-  if (streamIdType(id()).isExt()) {
-    auto* driver = DriverAPI::get();
-    CUcontext context = nullptr;
-    CUcontext stream_context = nullptr;
-    C10_CUDA_DRIVER_CHECK(driver->cuCtxGetCurrent_(&context));
-    C10_CUDA_DRIVER_CHECK(driver->cuStreamGetCtx_(raw_stream, &stream_context));
-    auto restore_context = c10::make_scope_exit([&] {
-      if (context != stream_context) {
-        C10_CUDA_DRIVER_CHECK_WARN(
-            driver->cuCtxSetCurrent_(context), "restoring CUDA context");
-      }
-    });
-    if (context != stream_context) {
-      C10_CUDA_DRIVER_CHECK(driver->cuCtxSetCurrent_(stream_context));
-    }
-    cudaStreamCaptureStatus status{cudaStreamCaptureStatusNone};
-    C10_CUDA_CHECK(cudaStreamIsCapturing(raw_stream, &status));
-    return status != cudaStreamCaptureStatusNone;
+  // Explicit stream handles identify their context; the PTDS sentinel does not.
+  if (raw_stream && raw_stream != cudaStreamPerThread) {
+    CUstreamCaptureStatus status{CU_STREAM_CAPTURE_STATUS_NONE};
+    C10_CUDA_DRIVER_CHECK(
+        DriverAPI::get()->cuStreamIsCapturing_(raw_stream, &status));
+    return status != CU_STREAM_CAPTURE_STATUS_NONE;
   }
 #endif
   const auto context_device = current_context_device();
-  if (!raw_stream && context_device != device_index() &&
-      !hasPrimaryContext(device_index())) {
+  if ((!raw_stream || raw_stream == cudaStreamPerThread) &&
+      context_device != device_index() && !hasPrimaryContext(device_index())) {
     return false;
   }
   OptionalDeviceGuard guard;

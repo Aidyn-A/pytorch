@@ -2,6 +2,7 @@
 import types
 import warnings
 import weakref
+from contextlib import ExitStack
 from copyreg import dispatch_table
 from typing import Any
 
@@ -46,7 +47,10 @@ class StateDictStager:
         # Mapping from original storage objects to CPU storages using weak references
         self._cached_storage_mapping = WeakIdKeyDictionary()
         self.pin_memory_min_bytes = pin_memory_min_bytes
-        self._copy_streams: set[torch.Stream] = set()
+        self._copy_streams: dict[torch.device, torch.Stream] = {}
+        self._staging_streams: dict[torch.device, torch.Stream] = {}
+        self._ready_events: dict[torch.device, torch.Event] | None = None
+        self._stream_contexts = ExitStack()
 
         def _deepcopy_atomic(x, _):
             return x
@@ -144,9 +148,24 @@ class StateDictStager:
         Returns:
             The optimized storage
         """
-        if non_blocking and storage.device.type not in ("cpu", "meta"):
-            stream = torch.accelerator.current_stream(storage.device)
-            self._copy_streams.add(stream)
+        device = storage.device
+        if (
+            non_blocking
+            and device.type not in ("cpu", "meta")
+            and device not in self._copy_streams
+        ):
+            stream = torch.accelerator.current_stream(device)
+            if self._ready_events is not None:
+                if device not in self._staging_streams:
+                    self._staging_streams[device] = torch.Stream(device=device)
+                producer = stream
+                stream = self._staging_streams[device]
+                if (ready := self._ready_events.get(device)) is not None:
+                    stream.wait_event(ready)
+                else:
+                    stream.wait_stream(producer)
+                self._stream_contexts.enter_context(stream)
+            self._copy_streams[device] = stream
 
         # Check if we've already cached this storage
         if storage in self._cached_storage_mapping:
@@ -192,9 +211,23 @@ class StateDictStager:
         self,
         state_dict: Any,
         non_blocking: bool = False,
+        *,
+        ready_events: dict[torch.device, torch.Event] | None = None,
     ) -> Any:
+        """Copy storages, optionally on side streams ordered after caller events.
+
+        Events must be recorded on the producer streams before starting staging.
+        Used streams are exposed in _copy_streams for the caller to synchronize.
+        """
         self._copy_streams.clear()
-        return self.deepcopy_with_tensor_offload(state_dict, None, [], non_blocking)
+        self._ready_events = ready_events
+        try:
+            with self._stream_contexts:
+                return self.deepcopy_with_tensor_offload(
+                    state_dict, None, [], non_blocking
+                )
+        finally:
+            self._ready_events = None
 
     def _offload_tensor(self, x, memo, non_blocking=False):
         """
@@ -281,6 +314,7 @@ class StateDictStager:
         """
         self._cached_storage_mapping.clear()
         self._copy_streams.clear()
+        self._staging_streams.clear()
         self._deepcopy_dispatch.clear()
 
     @torch.no_grad()

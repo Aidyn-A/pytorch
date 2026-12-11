@@ -1,7 +1,6 @@
 import os
 import tempfile
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, cast
@@ -14,7 +13,6 @@ from torch.distributed._state_dict_utils import _copy_state_dict, _create_cpu_st
 from torch.distributed.checkpoint._pg_transport import PGTransport
 from torch.distributed.checkpoint._state_dict_stager import StateDictStager
 from torch.distributed.checkpoint.metadata import STATE_DICT_TYPE
-from torch.utils._pytree import tree_leaves
 
 
 __all__ = ["AsyncStager", "BlockingAsyncStager", "DefaultStager", "StagingOptions"]
@@ -176,7 +174,6 @@ class DefaultStager(AsyncStager):
             pin_memory=config.use_pinned_memory, share_memory=config.use_shared_memory
         )
         self._staging_executor = None
-        self._staging_streams: dict[torch.device, torch.Stream] = {}
         if self._config.use_async_staging:
             self._staging_executor = ThreadPoolExecutor(max_workers=1)
 
@@ -208,39 +205,44 @@ class DefaultStager(AsyncStager):
                 raise AssertionError(
                     "staging_executor should not be None for async staging"
                 )
+            ready_events = None
+            if self._config.use_non_blocking_copy:
+                module = torch.get_device_module()
+                devices = (
+                    module._primary_context_devices()
+                    if hasattr(module, "_primary_context_devices")
+                    else range(torch.accelerator.device_count())
+                )
+                ready_events = {}
+                for device in devices:
+                    stream = torch.accelerator.current_stream(device)
+                    ready_events[stream.device] = stream.record_event()
             self._staging_future = self._staging_executor.submit(
                 self._stage,
                 state_dict,
+                ready_events=ready_events,
                 **kwargs,
             )
             return self._staging_future
         else:
             return self._stage(state_dict, **kwargs)
 
-    def _stage(self, state_dict: STATE_DICT_TYPE, **kwargs: Any) -> STATE_DICT_TYPE:
+    def _stage(
+        self,
+        state_dict: STATE_DICT_TYPE,
+        *,
+        ready_events: dict[torch.device, torch.Event] | None = None,
+        **kwargs: Any,
+    ) -> STATE_DICT_TYPE:
         if self._config.use_non_blocking_copy:
-            devices = set()
-            if self._config.use_async_staging:
-                devices = {
-                    t.device
-                    for t in tree_leaves(state_dict)
-                    if isinstance(t, torch.Tensor)
-                    and t.device.type not in ("cpu", "meta")
-                }
-            with ExitStack() as stack:
-                for device in devices:
-                    if device not in self._staging_streams:
-                        self._staging_streams[device] = torch.Stream(device=device)
-                    stack.enter_context(self._staging_streams[device])
-                state_dict = self._state_dict_stager.stage(
-                    state_dict, non_blocking=True
+            try:
+                return self._state_dict_stager.stage(
+                    state_dict, non_blocking=True, ready_events=ready_events
                 )
-            for stream in self._state_dict_stager._copy_streams:
-                stream.synchronize()
-        else:
-            state_dict = self._state_dict_stager.stage(state_dict, non_blocking=False)
-
-        return state_dict
+            finally:
+                for stream in self._state_dict_stager._copy_streams.values():
+                    stream.synchronize()
+        return self._state_dict_stager.stage(state_dict, non_blocking=False)
 
     def close(self) -> None:
         """

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from datetime import timedelta
 from unittest.mock import MagicMock, Mock, patch
@@ -891,55 +892,68 @@ class TestStateDictStager(TestCase):
 @instantiate_parametrized_tests
 class TestDefaultStager(TestCase):
     @parametrize("fail", [False, True])
-    def test_mixed_device_stage_reuses_side_streams(self, fail):
-        devices = {torch.device("cuda", index) for index in (1, 2)}
-        state_dict = {
-            str(device): Mock(spec=torch.Tensor, device=device) for device in devices
-        }
-        active = {}
+    def test_async_stage_orders_and_reuses_copy_streams(self, fail):
+        devices = [torch.device("cuda", i) for i in (1, 2)]
+        producers = {d.index: Mock(device=d) for d in devices}
+        streams = {d: MagicMock(device=d) for d in devices}
+        caller = threading.get_ident()
+        for producer in producers.values():
 
-        def make_stream(device):
-            def exit_stream(*args):
-                del active[device]
+            def record_ready(event=producer.record_event.return_value):
+                self.assertEqual(threading.get_ident(), caller)
+                return event
 
-            stream = MagicMock()
-            stream.device = device
-            stream.__enter__.side_effect = lambda *args: active.update({device: stream})
-            stream.__exit__.side_effect = exit_stream
-            return stream
-
+            producer.record_event.side_effect = record_ready
         with (
             patch("torch.accelerator.is_available", return_value=True),
-            patch("torch.Stream", side_effect=make_stream) as create_stream,
+            patch("torch.get_device_module") as module,
+            patch(
+                "torch.accelerator.current_stream",
+                side_effect=lambda d: producers[getattr(d, "index", d)],
+            ),
+            patch(
+                "torch.Stream", side_effect=lambda device: streams[device]
+            ) as create_stream,
         ):
-            options = StagingOptions(use_pinned_memory=False, use_shared_memory=False)
-            stager = DefaultStager(options)
+            module.return_value._primary_context_devices.return_value = [1, 2]
+            stager = DefaultStager(
+                StagingOptions(use_pinned_memory=False, use_shared_memory=False)
+            )
+            self.addCleanup(stager.close)
+            inner = stager._state_dict_stager
+            storages = [Mock(device=d) for d in devices]
 
-            def stage(state_dict, non_blocking):
+            def copy(storage, non_blocking):
+                ready = producers[storage.device.index].record_event.return_value
+                streams[storage.device].wait_event.assert_called_with(ready)
                 self.assertTrue(non_blocking)
-                self.assertEqual(set(active), devices)
-                stager._state_dict_stager._copy_streams.update(active.values())
                 if fail:
                     raise RuntimeError("staging failed")
-                return state_dict
 
-            try:
-                with patch.object(
-                    stager._state_dict_stager, "stage", side_effect=stage
-                ):
-                    for _ in range(2):
-                        if fail:
-                            with self.assertRaisesRegex(RuntimeError, "staging failed"):
-                                stager.stage(state_dict).result(timeout=30)
-                        else:
-                            result = stager.stage(state_dict).result(timeout=30)
-                            self.assertIs(result, state_dict)
-                        self.assertFalse(active)
-                self.assertEqual(create_stream.call_count, 2)
-                for stream in stager._staging_streams.values():
-                    self.assertEqual(stream.synchronize.call_count, 0 if fail else 2)
-            finally:
-                stager.close()
+            for storage in storages:
+                cached = Mock()
+                cached.size.return_value = storage.size.return_value = 4
+                cached.copy_.side_effect = copy
+                inner._cached_storage_mapping[storage] = cached
+
+            def offload(*args):
+                return [
+                    inner._stage_untyped_storage(s, non_blocking=True) for s in storages
+                ]
+
+            with patch.object(
+                inner, "deepcopy_with_tensor_offload", side_effect=offload
+            ):
+                for _ in range(2):
+                    if fail:
+                        with self.assertRaisesRegex(RuntimeError, "staging failed"):
+                            stager.stage({}).result(timeout=30)
+                    else:
+                        stager.stage({}).result(timeout=30)
+            self.assertEqual(create_stream.call_count, 1 if fail else 2)
+            for stream in inner._staging_streams.values():
+                self.assertEqual(stream.synchronize.call_count, 2)
+                self.assertEqual(stream.__exit__.call_count, 2)
 
     @parametrize("asynchronous", [False, True])
     def test_cpu_stage_does_not_create_stream(self, asynchronous):
@@ -956,7 +970,7 @@ class TestDefaultStager(TestCase):
             result = stager.stage(state_dict)
             if asynchronous:
                 result = result.result(timeout=30)
-            self.assertFalse(stager._staging_streams)
+            self.assertFalse(stager._state_dict_stager._staging_streams)
             self.assertEqual(result, state_dict)
         finally:
             stager.close()
@@ -981,7 +995,6 @@ class TestDefaultStager(TestCase):
             state_dict = {{"weight": tensor}}
             if {mixed}:
                 other = torch.ones(4, device="cuda:2")
-                state_dict["other"] = other
                 state_dict["opaque"] = SimpleNamespace(weight=other)
             contexts = [1, 2] if {mixed} else [1]
             stager = DefaultStager(StagingOptions(
@@ -998,12 +1011,12 @@ class TestDefaultStager(TestCase):
                 case.assertEqual(torch.cuda._primary_context_devices(), contexts)
                 case.assertEqual(result["weight"], torch.ones(4))
                 if {mixed}:
-                    case.assertEqual(result["other"], torch.ones(4))
                     case.assertEqual(result["opaque"].weight, torch.ones(4))
                 if {asynchronous} and {non_blocking}:
                     devices = {{torch.device("cuda", d) for d in contexts}}
-                    case.assertEqual(set(stager._staging_streams), devices)
-                    for device, stream in stager._staging_streams.items():
+                    streams = stager._state_dict_stager._staging_streams
+                    case.assertEqual(set(streams), devices)
+                    for device, stream in streams.items():
                         default = torch.cuda.default_stream(device)
                         case.assertNotEqual(stream.stream_id, default.stream_id)
             finally:

@@ -111,13 +111,14 @@ class C10_CUDA_API CUDAStream {
   bool is_capturing() const;
 
   int priority() const {
-    if (!stream() && current_context_device() != device_index() &&
-        !hasPrimaryContext(device_index())) {
+    const auto raw_stream = stream();
+    if (!raw_stream && !hasPrimaryContext(device_index()) &&
+        current_context_device() != device_index()) {
       return 0;
     }
     DeviceGuard guard{stream_.device()};
     int priority = 0;
-    C10_CUDA_CHECK(cudaStreamGetPriority(stream(), &priority));
+    C10_CUDA_CHECK(cudaStreamGetPriority(raw_stream, &priority));
     return priority;
   }
 

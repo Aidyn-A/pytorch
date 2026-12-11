@@ -103,48 +103,6 @@ def _graph_break(x):
 
 
 class CtxManagerTests(torch._dynamo.test_case.TestCase):
-    @parametrize("has_capture_query", [False, True])
-    @parametrize("capturing", [False, True])
-    def test_compile_capture_query(self, has_capture_query, capturing):
-        def fn(x):
-            return x.view_as(x)
-
-        x = torch.empty(4)
-        compiled = torch.compile(fn, backend="eager", fullgraph=True)
-        attributes = ["is_available"]
-        if has_capture_query:
-            attributes.append("is_current_stream_capturing")
-        device_module = mock.Mock(spec=attributes)
-        device_module.is_available.return_value = False
-        stream = mock.Mock()
-        stream.is_capturing.return_value = capturing
-        if has_capture_query:
-            device_module.is_current_stream_capturing.return_value = capturing
-        with (
-            mock.patch(
-                "torch.accelerator.current_accelerator",
-                return_value=torch.device("cuda"),
-            ),
-            mock.patch("torch.get_device_module", return_value=device_module),
-            mock.patch(
-                "torch.accelerator.current_stream", return_value=stream
-            ) as query,
-        ):
-            if capturing:
-                with self.assertRaisesRegex(
-                    torch._dynamo.exc.TorchRuntimeError,
-                    "cannot JIT compile during CUDA graph capture",
-                ):
-                    compiled(x)
-            else:
-                self.assertEqual(compiled(x).shape, x.shape)
-        if has_capture_query:
-            device_module.is_current_stream_capturing.assert_called_once_with()
-            query.assert_not_called()
-        else:
-            query.assert_called_once_with()
-            stream.is_capturing.assert_called_once_with()
-
     def test_no_grad(self):
         def fn1(a, b):
             x = a + 1

@@ -10,7 +10,11 @@
 #include <c10/util/Exception.h>
 #endif // ROCM_ON_WINDOWS
 #include <c10/cuda/CUDAGuard.h>
+#ifndef USE_ROCM
+#include <c10/cuda/driver_api.h>
+#endif
 #include <c10/util/ApproximateClock.h>
+#include <c10/util/ScopeExit.h>
 #include <c10/util/irange.h>
 #include <torch/csrc/profiler/stubs/base.h>
 #include <torch/csrc/profiler/util.h>
@@ -41,22 +45,50 @@ static void cudaCheck(cudaError_t result, const char* file, int line) {
 }
 #define TORCH_CUDA_CHECK(result) cudaCheck(result, __FILE__, __LINE__);
 
+#ifndef USE_ROCM
+auto useContext(CUcontext context) {
+  auto* driver = c10::cuda::DriverAPI::get();
+  CUcontext previous = nullptr;
+  C10_CUDA_DRIVER_CHECK(driver->cuCtxGetCurrent_(&previous));
+  if (previous != context) {
+    C10_CUDA_DRIVER_CHECK(driver->cuCtxSetCurrent_(context));
+  }
+  return c10::make_scope_exit([=] {
+    if (previous != context) {
+      C10_CUDA_DRIVER_CHECK_WARN(
+          driver->cuCtxSetCurrent_(previous), "restoring profiler context");
+    }
+  });
+}
+#endif
+
 struct ProfilerCUDAEvent {
   explicit ProfilerCUDAEvent(c10::DeviceIndex device_index)
       : device(device_index) {
     TORCH_CUDA_CHECK(cudaEventCreate(&event));
+#ifndef USE_ROCM
+    C10_CUDA_DRIVER_CHECK(
+        c10::cuda::DriverAPI::get()->cuCtxGetCurrent_(&context));
+#endif
   }
 
   ~ProfilerCUDAEvent() {
+#ifdef USE_ROCM
     c10::cuda::OptionalCUDAGuard guard;
     if (c10::cuda::current_context_device() != device) {
       guard.set_index(device);
     }
-    TORCH_CUDA_CHECK(cudaEventDestroy(event));
+#else
+    auto guard = useContext(context);
+#endif
+    C10_CUDA_CHECK_WARN(cudaEventDestroy(event));
   }
 
   cudaEvent_t event = nullptr;
   c10::DeviceIndex device;
+#ifndef USE_ROCM
+  CUcontext context = nullptr;
+#endif
 };
 
 struct CUDAMethods : public ProfilerStubs {
@@ -91,6 +123,7 @@ struct CUDAMethods : public ProfilerStubs {
       const ProfilerVoidEventStub* event2_) const override {
     const auto* event = static_cast<const ProfilerCUDAEvent*>(event_->get());
     const auto* event2 = static_cast<const ProfilerCUDAEvent*>(event2_->get());
+#ifdef USE_ROCM
     if (event->device != event2->device) {
       return 0;
     }
@@ -98,6 +131,12 @@ struct CUDAMethods : public ProfilerStubs {
     if (c10::cuda::current_context_device() != event->device) {
       guard.set_index(event->device);
     }
+#else
+    if (event->context != event2->context) {
+      return 0;
+    }
+    auto guard = useContext(event->context);
+#endif
     TORCH_CUDA_CHECK(cudaEventSynchronize(event->event));
     TORCH_CUDA_CHECK(cudaEventSynchronize(event2->event));
     float ms = 0;

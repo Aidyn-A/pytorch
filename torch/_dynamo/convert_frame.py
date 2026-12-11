@@ -648,20 +648,17 @@ def trace_frame(
     from torch.fx.experimental.validator import bisect, translation_validation_enabled
 
     accelerator = torch.accelerator.current_accelerator(check_available=True)
-    if accelerator is not None:
-        # The stream method can initialize an unused CUDA context.
-        is_capturing = getattr(
-            torch.get_device_module(accelerator.type),
-            "is_current_stream_capturing",
-            lambda: torch.accelerator.current_stream().is_capturing(),
+    if (
+        accelerator is not None
+        and torch.accelerator.current_stream().is_capturing()
+        and not _in_hop_compile()
+    ):
+        device_type = accelerator.type.upper()
+        raise exc.TorchRuntimeError(
+            f"torch.compile cannot JIT compile during {device_type} graph capture. "
+            f"Execute warmup iterations outside of {device_type} graph capture to trigger "
+            "compilation, then capture the graph after compilation has completed."
         )
-        if is_capturing() and not _in_hop_compile():
-            device_type = accelerator.type.upper()
-            raise exc.TorchRuntimeError(
-                f"torch.compile cannot JIT compile during {device_type} graph capture. "
-                f"Execute warmup iterations outside of {device_type} graph capture to trigger "
-                "compilation, then capture the graph after compilation has completed."
-            )
 
     speculation_log.restart()  # type: ignore[has-type]
     exn_vt_stack = ExceptionStack()

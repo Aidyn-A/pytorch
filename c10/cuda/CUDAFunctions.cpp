@@ -20,23 +20,18 @@ std::optional<DeviceIndex> current_context_device() {
     return std::nullopt;
   }
   C10_CUDA_CHECK(err);
-#else
-  auto* driver = DriverAPI::get();
-  CUcontext context = nullptr;
-  auto err = driver->cuCtxGetCurrent_(&context);
-  if (err == CUDA_ERROR_NOT_INITIALIZED) {
-    return std::nullopt;
-  }
-  C10_CUDA_DRIVER_CHECK(err);
-#endif
   if (!context) {
     return std::nullopt;
   }
   int device = -1;
-#ifdef USE_ROCM
   C10_CUDA_CHECK(hipCtxGetDevice(&device));
 #else
-  C10_CUDA_DRIVER_CHECK(driver->cuCtxGetDevice_(&device));
+  int device = -1;
+  auto err = DriverAPI::get()->cuCtxGetDevice_(&device);
+  if (err == CUDA_ERROR_NOT_INITIALIZED || err == CUDA_ERROR_INVALID_CONTEXT) {
+    return std::nullopt;
+  }
+  C10_CUDA_DRIVER_CHECK(err);
 #endif
   return static_cast<DeviceIndex>(device);
 }

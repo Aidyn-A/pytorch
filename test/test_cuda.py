@@ -17494,8 +17494,11 @@ finally:
         torch.cuda.synchronize()
 
         g = torch.cuda.CUDAGraph()
+        self.assertFalse(ctx_stream.is_capturing())
         with torch.cuda.graph(g, stream=ctx_stream):
+            self.assertTrue(ctx_stream.is_capturing())
             partial_res = torch.matmul(a, a)
+        self.assertFalse(ctx_stream.is_capturing())
         g.replay()
         full_res = torch.matmul(a, a)
         self.assertEqual(partial_res, full_res)
