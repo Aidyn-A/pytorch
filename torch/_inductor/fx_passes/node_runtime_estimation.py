@@ -179,10 +179,19 @@ def _benchmark_collective_with_cuda_events_impl(
     )
 
     # Warmup: call collective once and wait
-    torch.accelerator.synchronize()
+    device = next(
+        (
+            t.device
+            for t in torch.utils._pytree.tree_leaves((args, kwargs))
+            if isinstance(t, torch.Tensor) and t.device.type != "cpu"
+        ),
+        None,
+    )
+    stream = torch.accelerator.current_stream(device)
+    torch.accelerator.synchronize(device)
     result = n.target(*args, **kwargs)  # type: ignore[operator]
     torch.ops._c10d_functional.wait_tensor(result)
-    torch.accelerator.synchronize()
+    torch.accelerator.synchronize(device)
 
     # Benchmark with CUDA events
     comm_times = []
@@ -190,10 +199,10 @@ def _benchmark_collective_with_cuda_events_impl(
         start_evt = torch.Event(enable_timing=True)
         end_evt = torch.Event(enable_timing=True)
 
-        start_evt.record()
+        start_evt.record(stream)
         result = n.target(*args, **kwargs)  # type: ignore[operator]
         torch.ops._c10d_functional.wait_tensor(result)
-        end_evt.record()
+        end_evt.record(stream)
         end_evt.synchronize()
 
         comm_times.append(start_evt.elapsed_time(end_evt))

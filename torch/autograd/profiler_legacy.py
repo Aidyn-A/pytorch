@@ -97,7 +97,7 @@ class profile:
         if not self.enabled:
             return
         if self.use_cuda:
-            torch.cuda.synchronize()
+            torch._C._cuda_synchronizeAllDevices()
 
         records = _disable_profiler_legacy()
         parsed_results = _parse_legacy_records(records)

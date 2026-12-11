@@ -15,6 +15,9 @@ c10::AliasAnalysisKind aliasAnalysisFromSchema() {
 }
 
 void _device_synchronize(int64_t device_index) {
+  if (device_index == -1) {
+    device_index = c10::cuda::current_device();
+  }
   c10::cuda::CUDAGuard guard(static_cast<c10::DeviceIndex>(device_index));
   c10::cuda::device_synchronize();
 }
@@ -24,7 +27,8 @@ RegisterOperators const reg({
         "cuda::current_stream.device(Device? device) -> __torch__.torch.classes.cuda.Stream",
         [](Stack& stack) {
           auto device = pop(stack).toOptional<c10::Device>();
-          c10::DeviceIndex device_index = device.has_value()
+          c10::DeviceIndex device_index =
+              device.has_value() && device->has_index()
               ? device->index()
               : c10::cuda::current_device();
           auto s = c10::cuda::getCurrentCUDAStream(device_index);
@@ -37,7 +41,7 @@ RegisterOperators const reg({
         [](Stack& stack) {
           auto idx = pop(stack).toOptional<c10::DeviceIndex>();
           c10::DeviceIndex device_index =
-              idx.has_value() ? idx.value() : c10::cuda::current_device();
+              idx && *idx != -1 ? *idx : c10::cuda::current_device();
           auto s = c10::cuda::getCurrentCUDAStream(device_index);
           auto st = make_custom_class<torch::jit::CUDAStream>(s);
           push(stack, IValue(st));
@@ -47,7 +51,8 @@ RegisterOperators const reg({
         "cuda::default_stream.device(Device? device) -> __torch__.torch.classes.cuda.Stream",
         [](Stack& stack) {
           auto device = pop(stack).toOptional<c10::Device>();
-          c10::DeviceIndex device_index = device.has_value()
+          c10::DeviceIndex device_index =
+              device.has_value() && device->has_index()
               ? device->index()
               : c10::cuda::current_device();
           auto s = c10::cuda::getDefaultCUDAStream(device_index);
@@ -60,7 +65,7 @@ RegisterOperators const reg({
         [](Stack& stack) {
           auto idx = pop(stack).toOptional<c10::DeviceIndex>();
           c10::DeviceIndex device_index =
-              idx.has_value() ? idx.value() : c10::cuda::current_device();
+              idx && *idx != -1 ? *idx : c10::cuda::current_device();
           auto s = c10::cuda::getDefaultCUDAStream(device_index);
           auto st = make_custom_class<torch::jit::CUDAStream>(s);
           push(stack, IValue(st));
@@ -148,13 +153,14 @@ RegisterOperators const reg({
         aliasAnalysisFromSchema()),
     Operator(
         "cuda::synchronize() -> ()",
-        [](Stack& stack) { c10::cuda::device_synchronize(); },
+        [](Stack& stack) { _device_synchronize(c10::cuda::current_device()); },
         aliasAnalysisFromSchema()),
     Operator(
         "cuda::synchronize.device(Device? device) -> ()",
         [](Stack& stack) {
           auto device = pop(stack).toOptional<c10::Device>();
-          c10::DeviceIndex device_index = device.has_value()
+          c10::DeviceIndex device_index =
+              device.has_value() && device->has_index()
               ? device->index()
               : c10::cuda::current_device();
           _device_synchronize(device_index);

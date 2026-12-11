@@ -84,6 +84,7 @@ void* CUDAPluggableAllocator::malloc(
     size_t size,
     c10::DeviceIndex device,
     cudaStream_t stream) {
+  c10::cuda::CUDAGuard guard(device);
   void* r = alloc_fn_(size, device, stream);
   {
     const std::lock_guard<std::mutex> lock(allocator_mutex_);

@@ -643,6 +643,7 @@ struct ExpandableSegment {
       if (status != CUDA_SUCCESS) {
         if (status == CUDA_ERROR_OUT_OF_MEMORY) {
           {
+            cuda::CUDAGuard device_guard(device_);
             size_t device_free = 0;
             size_t device_total = 0;
             (void)cudaMemGetInfo(&device_free, &device_total);
@@ -2075,6 +2076,7 @@ class DeviceCachingAllocator {
 
       size_t device_free = 0;
       size_t device_total = 0;
+      cuda::CUDAGuard device_guard(device_id);
       C10_CUDA_CHECK(cudaMemGetInfo(&device_free, &device_total));
       std::string allowed_info;
 
@@ -5216,6 +5218,7 @@ static bool forceUncachedAllocator() {
 }
 
 static void* uncached_allocate(size_t size) {
+  c10::cuda::SetTargetDevice();
   void* devPtr = nullptr;
 #if defined(USE_ROCM) && defined(USE_ASAN)
   // The narrowest atomicCAS for HIP is 4 bytes.

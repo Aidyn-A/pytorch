@@ -170,12 +170,14 @@ void CUDAGraph::capture_begin(MempoolId_t pool/*={0,0}*/, cudaStreamCaptureMode 
 
   capture_mode_ = capture_mode;
 
-  auto stream = at::cuda::getCurrentCUDAStream();
+  const auto device = c10::cuda::current_device();
+  auto stream = at::cuda::getCurrentCUDAStream(device);
 
-  TORCH_CHECK(stream != at::cuda::getDefaultCUDAStream(),
+  TORCH_CHECK(stream != at::cuda::getDefaultCUDAStream(device),
               "CUDA graphs must be captured on a non-default stream. "
               "(However, after capture, it's ok to replay them on the "
               "default stream.)");
+  c10::cuda::SetTargetDevice();
 
   capture_stream_ = stream;
   capture_dev_ = c10::cuda::current_device();
@@ -285,10 +287,11 @@ void CUDAGraph::capture_begin(MempoolId_t pool/*={0,0}*/, cudaStreamCaptureMode 
 // Python wrapper) so it has a single entry point. capture_end runs the whole
 // sequence for callers that don't need the window.
 void CUDAGraph::capture_end_pre() {
-  auto stream = at::cuda::getCurrentCUDAStream();
+  auto stream = at::cuda::getCurrentCUDAStream(c10::cuda::current_device());
 
   TORCH_CHECK(stream.stream() == capture_stream_.stream(),
               "Capture must end on the same stream it began on.");
+  c10::cuda::SetTargetDevice();
 
   // Capture is over once cudaStreamEndCapture returns (success or failure).
   // Clear bookkeeping before propagating the return status so watchdog-side

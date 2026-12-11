@@ -1225,6 +1225,4 @@ def mgpu_tune_gemm_in_file(filename_pattern: str, num_gpus: int) -> None:
     if failed_processes:
         raise RuntimeError(f"offline tuning processes failed: {failed_processes}")
 
-    torch.cuda.synchronize()
-
     _gather_tunableop_results()

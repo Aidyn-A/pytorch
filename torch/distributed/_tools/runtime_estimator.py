@@ -159,11 +159,20 @@ class RuntimeEstimator(TorchDispatchMode):
                 func(*args, **kwargs)
             start_event = torch.Event(enable_timing=True)
             end_event = torch.Event(enable_timing=True)
-            start_event.record(torch.accelerator.current_stream())
+            device = next(
+                (
+                    t.device
+                    for t in pytree.tree_leaves((args, kwargs, r))
+                    if isinstance(t, torch.Tensor) and t.device.type != "cpu"
+                ),
+                None,
+            )
+            stream = torch.accelerator.current_stream(device)
+            start_event.record(stream)
             for _ in range(actual_iters):
                 func(*args, **kwargs)
-            end_event.record(torch.accelerator.current_stream())
-            torch.accelerator.synchronize()
+            end_event.record(stream)
+            torch.accelerator.synchronize(device)
             cuda_time = start_event.elapsed_time(end_event)
             mean_op_time = cuda_time / actual_iters
 

@@ -18,6 +18,7 @@ from torch.testing._internal.common_utils import (
     instantiate_parametrized_tests,
     NoTest,
     parametrize,
+    requires_cuda_python_bindings,
     run_tests,
     TEST_WITH_ROCM,
     TestCase,
@@ -118,6 +119,94 @@ class TestCudaPrimaryCtx(TestCase):
         with ThreadPoolExecutor(max_workers=1) as executor:
             least, greatest = executor.submit(torch.cuda.Stream.priority_range).result()
         self.assertLessEqual(greatest, least)
+        self.assertEqual(torch.cuda._primary_context_devices(), [1])
+        self.assertEqual(tensor.device.index, 1)
+
+    @unittest.skipIf(TEST_WITH_ROCM or not TEST_MULTIGPU, "requires two CUDA GPUs")
+    @parametrize("query", [True, False])
+    def test_cold_default_stream_observation(self, query):
+        tensor = torch.empty(1, device="cuda:1")
+        stream = torch.cuda.default_stream(0)
+        result = stream.query() if query else stream.priority
+        self.assertEqual(result, True if query else 0)
+        self.assertEqual(torch.cuda._primary_context_devices(), [1])
+        self.assertEqual(torch.cuda.current_device(), 0)
+        self.assertEqual(tensor.device.index, 1)
+
+    @unittest.skipIf(TEST_WITH_ROCM or not TEST_MULTIGPU, "requires two CUDA GPUs")
+    @parametrize("getter", ["current_stream", "default_stream"])
+    @parametrize("device", [None, -1, torch.device("cuda")])
+    def test_deferred_stream_metadata(self, getter, device):
+        tensor = torch.empty(1, device="cuda:1")
+        stream = getattr(torch.cuda, getter)(device)
+        self.assertEqual(stream.device, torch.device("cuda:0"))
+        self.assertEqual(torch.cuda._primary_context_devices(), [1])
+        self.assertEqual(tensor.device.index, 1)
+
+    @unittest.skipIf(TEST_WITH_ROCM, "requires CUDA")
+    def test_external_default_stream_wrapper(self):
+        stream = torch.cuda.ExternalStream(0, device=0)
+        self.assertIsInstance(stream, torch.cuda.ExternalStream)
+        self.assertEqual(stream.cuda_stream, 0)
+        self.assertEqual(stream.device, torch.device("cuda:0"))
+        self.assertEqual(torch.cuda._primary_context_devices(), [])
+
+    @unittest.skipIf(TEST_WITH_ROCM or not TEST_MULTIGPU, "requires two CUDA GPUs")
+    @parametrize("device", ["cuda", "cuda:0"])
+    def test_get_default_device_preserves_contexts(self, device):
+        tensor = torch.empty(1, device="cuda:1")
+        with torch.device(device):
+            self.assertEqual(torch.get_default_device(), torch.device("cuda:0"))
+        self.assertEqual(torch.cuda._primary_context_devices(), [1])
+        self.assertEqual(tensor.device.index, 1)
+
+    @unittest.skipIf(TEST_WITH_ROCM or not TEST_MULTIGPU, "requires two CUDA GPUs")
+    def test_rejected_capture_preserves_contexts(self):
+        tensor = torch.empty(1, device="cuda:1")
+        graph = torch.cuda.CUDAGraph()
+        with self.assertRaisesRegex(RuntimeError, "non-default stream"):
+            graph.capture_begin()
+        self.assertEqual(torch.cuda._primary_context_devices(), [1])
+        self.assertEqual(tensor.device.index, 1)
+
+    @unittest.skipIf(TEST_WITH_ROCM, "requires CUDA")
+    def test_copy_preserves_unused_contexts(self):
+        if torch.cuda.device_count() < 3:
+            self.skipTest("requires three CUDA GPUs")
+        src = torch.empty(4, device="cuda:1")
+        dst = torch.empty(4, device="cuda:2")
+        dst.copy_(src)
+        self.assertEqual(torch.cuda._primary_context_devices(), [1, 2])
+        self.assertEqual(torch.cuda.current_device(), 0)
+
+    @unittest.skipIf(TEST_WITH_ROCM or not TEST_MULTIGPU, "requires two CUDA GPUs")
+    @requires_cuda_python_bindings
+    def test_uncached_allocation_honors_deferred_device(self):
+        from cuda.bindings import runtime
+
+        from torch.cuda._utils import _check_cuda_bindings
+
+        if torch.cuda.get_allocator_backend() != "native":
+            self.skipTest("requires native allocator")
+        torch.cuda.init()
+        torch.cuda._maybe_exchange_device(1)
+        with torch.cuda.caching_allocator_disabled():
+            tensor = torch.empty(4, device="cuda")
+        self.assertEqual(torch.cuda._primary_context_devices(), [1])
+        attrs = _check_cuda_bindings(
+            runtime.cudaPointerGetAttributes(tensor.data_ptr())
+        )
+        self.assertEqual(attrs.device, 1)
+        self.assertEqual(tensor.device, torch.device("cuda:1"))
+
+    @unittest.skipIf(TEST_WITH_ROCM or not TEST_MULTIGPU, "requires two CUDA GPUs")
+    def test_legacy_profiler_preserves_contexts(self):
+        from torch.autograd import profiler_legacy
+
+        tensor = torch.empty(1, device="cuda:1")
+        with profiler_legacy.profile(use_cuda=True):
+            with torch.autograd.profiler.record_function("cpu_range"):
+                pass
         self.assertEqual(torch.cuda._primary_context_devices(), [1])
         self.assertEqual(tensor.device.index, 1)
 

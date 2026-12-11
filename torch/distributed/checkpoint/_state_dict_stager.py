@@ -46,6 +46,7 @@ class StateDictStager:
         # Mapping from original storage objects to CPU storages using weak references
         self._cached_storage_mapping = WeakIdKeyDictionary()
         self.pin_memory_min_bytes = pin_memory_min_bytes
+        self._copy_streams: set[torch.Stream] = set()
 
         def _deepcopy_atomic(x, _):
             return x
@@ -143,6 +144,10 @@ class StateDictStager:
         Returns:
             The optimized storage
         """
+        if non_blocking and storage.device.type not in ("cpu", "meta"):
+            stream = torch.accelerator.current_stream(storage.device)
+            self._copy_streams.add(stream)
+
         # Check if we've already cached this storage
         if storage in self._cached_storage_mapping:
             cached_storage = self._cached_storage_mapping[storage]
@@ -188,6 +193,7 @@ class StateDictStager:
         state_dict: Any,
         non_blocking: bool = False,
     ) -> Any:
+        self._copy_streams.clear()
         return self.deepcopy_with_tensor_offload(state_dict, None, [], non_blocking)
 
     def _offload_tensor(self, x, memo, non_blocking=False):
@@ -274,6 +280,7 @@ class StateDictStager:
         cause memory leaks.
         """
         self._cached_storage_mapping.clear()
+        self._copy_streams.clear()
         self._deepcopy_dispatch.clear()
 
     @torch.no_grad()

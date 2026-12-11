@@ -45,6 +45,40 @@ class TestBenchmarker(TestCase):
         torch.manual_seed(12345)
         counters.clear()
 
+    @parametrize("fail", [False, True])
+    def test_benchmark_preserves_device_index(self, fail):
+        scopes = []
+
+        @contextlib.contextmanager
+        def device_guard(device):
+            scopes.append(device)
+            try:
+                yield
+            finally:
+                scopes.pop()
+
+        def benchmark_gpu(fn, **kwargs):
+            self.assertEqual(scopes, [torch.device("cuda:1")])
+            if fail:
+                raise RuntimeError("benchmark failed")
+            return 1.0
+
+        benchmarker = Benchmarker()
+        with (
+            patch.object(torch.cuda, "device", side_effect=device_guard),
+            patch.object(benchmarker, "benchmark_gpu", side_effect=benchmark_gpu),
+        ):
+            check = (
+                self.assertRaisesRegex(RuntimeError, "benchmark failed")
+                if fail
+                else contextlib.nullcontext()
+            )
+            with check:
+                self.assertEqual(
+                    benchmarker.benchmark(lambda: None, device="cuda:1"), 1.0
+                )
+        self.assertEqual(scopes, [])
+
     @staticmethod
     def get_counter_value(benchmarker_cls, fn_name):
         return counters["inductor"][

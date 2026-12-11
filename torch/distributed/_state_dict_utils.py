@@ -414,7 +414,7 @@ def _create_cpu_state_dict(
         _: Any,
     ) -> torch.Tensor:
         if len(obj.size()) == 0:
-            return torch.tensor(0, dtype=obj.dtype)
+            return torch.tensor(0, dtype=obj.dtype, device="cpu")
 
         # 0-numel tensors (registering 0 bytes as pinned memory fails) and wrapper
         # subclasses without storage of their own (e.g. TwoTensor) can't use the
@@ -429,7 +429,7 @@ def _create_cpu_state_dict(
             return t
 
         if share_memory:
-            t = torch.empty(*tuple(obj.size()), dtype=obj.dtype)
+            t = torch.empty(*tuple(obj.size()), dtype=obj.dtype, device="cpu")
             t = t.share_memory_()
             if pin_memory:
                 pin_memory_utils.pin_memory(t.data_ptr(), t.numel() * t.element_size())
@@ -437,9 +437,11 @@ def _create_cpu_state_dict(
 
             return t
         elif pin_memory:
-            return torch.empty(*tuple(obj.size()), dtype=obj.dtype).pin_memory()
+            return torch.empty(
+                *tuple(obj.size()), dtype=obj.dtype, device="cpu"
+            ).pin_memory()
         else:
-            return torch.empty(*tuple(obj.size()), dtype=obj.dtype)
+            return torch.empty(*tuple(obj.size()), dtype=obj.dtype, device="cpu")
 
     def dtensor_func(
         obj: DTensor,

@@ -185,6 +185,9 @@ PyObject* THCPModule_getCurrentStream_wrap(
   TORCH_CHECK(
       THPUtils_checkLong(device_index), "invalid argument to getCurrentStream");
   auto c10_device_index = THPUtils_unpackDeviceIndex(device_index);
+  if (c10_device_index == -1) {
+    c10_device_index = c10::cuda::current_device();
+  }
   auto stream = at::cuda::getCurrentCUDAStream(c10_device_index);
   PyObject* output_tuple = PyTuple_New(3);
   PyTuple_SetItem(
@@ -218,6 +221,9 @@ PyObject* THCPModule_getDefaultStream_wrap(
   TORCH_CHECK(
       THPUtils_checkLong(device_index), "invalid argument to getDefaultStream");
   auto c10_device_index = THPUtils_unpackDeviceIndex(device_index);
+  if (c10_device_index == -1) {
+    c10_device_index = c10::cuda::current_device();
+  }
   auto stream = at::cuda::getDefaultCUDAStream(c10_device_index);
   PyObject* output_tuple = PyTuple_New(3);
   PyTuple_SetItem(

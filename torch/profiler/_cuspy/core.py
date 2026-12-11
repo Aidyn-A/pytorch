@@ -70,7 +70,7 @@ def _has_active_cuda_context() -> bool:
         return False
     rc, ctx = cuda_driver.cuCtxGetCurrent()
     if rc == cuda_driver.CUresult.CUDA_SUCCESS:
-        return ctx is not None
+        return ctx is not None and int(ctx) != 0
     if rc == cuda_driver.CUresult.CUDA_ERROR_NOT_INITIALIZED:
         return False
     raise RuntimeError(f"cuCtxGetCurrent failed with rc={rc}")
@@ -856,11 +856,16 @@ class Cuspy:
         if sub is None:
             return None
         try:
+            if (
+                not _has_active_cuda_context()
+                and not torch.cuda._primary_context_devices()
+            ):
+                return None
             # The subscriber-aware _v2 timestamp is required here: plain
             # cuptiGetTimestamp is CUPTI_ERROR_NOT_COMPATIBLE while the UDR subscriber
             # is active (13.3), which silently turned this fence into a no-op.
             target = self._cupti.get_timestamp(sub)
-            torch.cuda.synchronize()
+            torch._C._cuda_synchronizeAllDevices()
             return target
         except Exception:
             return None
@@ -1158,7 +1163,7 @@ class Cuspy:
         # itself leaves unrecorded. The disable above stops the changed kind producing,
         # so nothing refills the buffer between the flush and the enable.
         if removed or changed:
-            torch.cuda.synchronize()
+            torch._C._cuda_synchronizeAllDevices()
             self._cupti.activity_flush_all(forced=True)
         for kind in (*added, *changed):
             self._cupti.activity_enable(sub, kind, target[kind])

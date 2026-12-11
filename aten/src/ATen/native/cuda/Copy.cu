@@ -35,12 +35,8 @@ namespace at::native {
 
 namespace {
 
-// Initial pool size for CUDA events per device.
-constexpr size_t kInitialEventPoolSize = 8;
-
 at::cuda::CUDAEventPool::Event getEventFromPool(const at::DeviceIndex device_idx) {
-  // Pre-populate the pool with events to avoid stalls in creating events
-  static auto* event_pool = new at::cuda::CUDAEventPool(kInitialEventPoolSize);
+  static auto* event_pool = new at::cuda::CUDAEventPool();
   return event_pool->get(device_idx);
 }
 

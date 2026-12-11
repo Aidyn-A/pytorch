@@ -21,6 +21,9 @@
 #include <torch/csrc/inductor/aoti_runtime/interface.h>
 #include <torch/csrc/inductor/aoti_runtime/model.h>
 #include <torch/csrc/inductor/aoti_runtime/model_pool.h>
+#ifdef USE_CUDA
+#include <torch/csrc/inductor/aoti_runtime/utils_cuda.h>
+#endif
 
 namespace torch::aot_inductor {
 // The state transition is done by:
@@ -716,6 +719,10 @@ class AOTInductorModelContainer {
     }
 
     int32_t model_device_type = model.get_device_type();
+
+#ifdef USE_CUDA
+    AOTICudaGuard device_guard(model.get_device_idx());
+#endif
 
     auto& target = use_inactive ? inactive() : active();
     auto& source = use_inactive ? active() : inactive();

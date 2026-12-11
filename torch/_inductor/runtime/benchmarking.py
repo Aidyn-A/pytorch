@@ -336,7 +336,12 @@ class Benchmarker:
         rep = kwargs.pop("rep", inductor_config.inductor_default_autotune_rep)
 
         # Surfacing all kernels during autotuning is super noisy; filtering these out.
-        with DebugMode._benchmarking_inductor():
+        device_guard = (
+            torch.cuda.device(inferred_device)
+            if inferred_device.type == "cuda"
+            else contextlib.nullcontext()
+        )
+        with device_guard, DebugMode._benchmarking_inductor():
             # First, try a registered device-specific benchmarker
             benchmark_fn: Callable[..., Any] | None = _BENCHMARK_DISPATCH.get(
                 inferred_device.type

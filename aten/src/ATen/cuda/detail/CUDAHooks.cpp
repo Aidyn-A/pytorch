@@ -591,6 +591,9 @@ const std::vector<std::string>& CUDAHooks::getHipblasltSupportedArchs() const {
 #endif
 
 void CUDAHooks::deviceSynchronize(DeviceIndex device_index) const {
+  if (device_index == -1) {
+    device_index = c10::cuda::current_device();
+  }
   at::DeviceGuard device_guard(at::Device(at::DeviceType::CUDA, device_index));
   c10::cuda::device_synchronize();
 }

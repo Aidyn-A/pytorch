@@ -255,6 +255,10 @@ CUDAStream CUDAStreamForId(DeviceIndex device_index, StreamId stream_id) {
 } // anonymous namespace
 
 bool CUDAStream::query() const {
+  if (!stream() && current_context_device() != device_index() &&
+      !hasPrimaryContext(device_index())) {
+    return true;
+  }
   DeviceGuard guard{stream_.device()};
   cudaError_t err = C10_CUDA_ERROR_HANDLED(cudaStreamQuery(stream()));
 

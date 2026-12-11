@@ -1693,7 +1693,11 @@ class graph:
         # Lazy-init of default_capture_stream helps avoid circular-import errors.
         # Not thread safe, but graphs already have the general (explicitly documented)
         # restriction that only one capture may be underway at a time in the process.
-        if stream is None and self.__class__.default_capture_stream is None:
+        if stream is None and (
+            self.__class__.default_capture_stream is None
+            or self.__class__.default_capture_stream.device.index
+            != torch.cuda.current_device()
+        ):
             self.__class__.default_capture_stream = torch.cuda.Stream()
 
         # Keep a MemPool object so that capture_begin can check its device.
@@ -2085,6 +2089,20 @@ def make_graphed_callables(
         flatten_sample_args[i] + per_callable_module_params[i]
         for i in range(len(callables))
     ]
+    devices = {
+        t.device
+        for surface in per_callable_static_input_surfaces
+        for t in surface
+        if t.is_cuda
+    }
+    devices.update(
+        b.device
+        for c in callables
+        if isinstance(c, torch.nn.Module)
+        for b in c.buffers()
+        if b.is_cuda
+    )
+    device = next(iter(devices)) if len(devices) == 1 else None
 
     fwd_graphs = [
         torch.cuda.CUDAGraph(num_rng_states=num_rng_states)
@@ -2100,10 +2118,10 @@ def make_graphed_callables(
     # Warmup
     # Hopefully prevents cudnn benchmarking and other lazy-initialization cuda work
     # from ending up in any captures.
-    torch.cuda.synchronize()
+    torch.cuda.synchronize(device)
     # hipBLASLt handles are per-(device, stream) on ROCm and lazily created.
     # Need to use the same stream for warmup and capture to avoid capture errors.
-    stream = torch.cuda.Stream()
+    stream = torch.cuda.Stream(device=device)
     with torch.cuda.stream(stream):
         for func, args, static_input_surface in zip(
             callables, _sample_args, per_callable_static_input_surfaces
@@ -2127,7 +2145,7 @@ def make_graphed_callables(
             for v in [outputs, outputs_grad, grad_inputs]:
                 del v
 
-    torch.cuda.synchronize()
+    torch.cuda.synchronize(device)
 
     # All captures here share a mempool. To avoid replays corrupting each other's memory,
     # the safest approach is to capture all passes in the same order they'll run:

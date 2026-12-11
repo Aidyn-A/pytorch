@@ -1636,6 +1636,8 @@ def get_default_device() -> "torch.device":
     def _get_device_with_index(device: "torch.device") -> "torch.device":
         if device.index is not None:
             return device
+        elif device.type == "cuda":
+            return torch.device("cuda", torch.cuda.current_device())
         else:
             # TODO: Call like get_device_index() method corresponding to
             # each device type

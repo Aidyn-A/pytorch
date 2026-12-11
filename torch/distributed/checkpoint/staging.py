@@ -14,6 +14,7 @@ from torch.distributed._state_dict_utils import _copy_state_dict, _create_cpu_st
 from torch.distributed.checkpoint._pg_transport import PGTransport
 from torch.distributed.checkpoint._state_dict_stager import StateDictStager
 from torch.distributed.checkpoint.metadata import STATE_DICT_TYPE
+from torch.utils._pytree import tree_leaves
 
 
 __all__ = ["AsyncStager", "BlockingAsyncStager", "DefaultStager", "StagingOptions"]
@@ -175,15 +176,9 @@ class DefaultStager(AsyncStager):
             pin_memory=config.use_pinned_memory, share_memory=config.use_shared_memory
         )
         self._staging_executor = None
-        self._staging_stream = None
+        self._staging_stream: torch.Stream | None = None
         if self._config.use_async_staging:
             self._staging_executor = ThreadPoolExecutor(max_workers=1)
-            if torch.accelerator.is_available():
-                # Note: stream needs to be initialized on the main thread after default cuda
-                # stream is setup/used to avoid the risk of accidentally reusing the main
-                # compute stream or in other cases kernels actually launching from the
-                # main thread.
-                self._staging_stream = torch.Stream()
 
         if self._config.use_non_blocking_copy:
             if not torch.accelerator.is_available():
@@ -224,20 +219,28 @@ class DefaultStager(AsyncStager):
 
     def _stage(self, state_dict: STATE_DICT_TYPE, **kwargs: Any) -> STATE_DICT_TYPE:
         if self._config.use_non_blocking_copy:
-            if not (self._staging_stream or not self._config.use_async_staging):
-                raise AssertionError(
-                    "Non-blocking copy in a background thread for async staging needs staging_stream to be initialized."
-                )
+            if self._config.use_async_staging:
+                devices = {
+                    t.device
+                    for t in tree_leaves(state_dict)
+                    if isinstance(t, torch.Tensor)
+                    and t.device.type not in ("cpu", "meta")
+                }
+                if len(devices) == 1:
+                    device = next(iter(devices))
+                    stream = self._staging_stream
+                    if stream is None or stream.device != device:
+                        self._staging_stream = torch.Stream(device=device)
             with (
                 self._staging_stream
                 if self._staging_stream is not None
                 else nullcontext()
             ):
                 state_dict = self._state_dict_stager.stage(
-                    state_dict, non_blocking=self._config.use_non_blocking_copy
+                    state_dict, non_blocking=True
                 )
-            # waits for the enqued copy operations to finish.
-            self._staging_stream.synchronize() if self._staging_stream else torch.accelerator.synchronize()
+            for stream in self._state_dict_stager._copy_streams:
+                stream.synchronize()
         else:
             state_dict = self._state_dict_stager.stage(state_dict, non_blocking=False)
 

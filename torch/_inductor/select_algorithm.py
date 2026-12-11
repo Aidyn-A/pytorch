@@ -5915,14 +5915,16 @@ class AlgorithmSelectorCache(PersistentCache):
         inputs, output = benchmark_tensors.unpack()
         output.zero_()
         try:
-            result = choice.benchmark(*inputs, out=output)
-            device_type = next(
-                (tensor.device.type for tensor in inputs if is_gpu(tensor.device.type)),
-                "cuda",
+            guard = (
+                torch.cuda.device(output.device)
+                if output.is_cuda
+                else contextlib.nullcontext()
             )
-            device_interface = get_interface_for_device(device_type)
-            if device_interface.is_available():
-                device_interface.synchronize()  # shake out any CUDA errors
+            with guard:
+                result = choice.benchmark(*inputs, out=output)
+            if is_gpu(output.device.type):
+                device_interface = get_interface_for_device(output.device)
+                device_interface.synchronize(output.device.index)
 
             if VERIFY and autotune_args.expected is not None:
                 autotune_args.verify(**VERIFY)
@@ -5957,19 +5959,20 @@ class AlgorithmSelectorCache(PersistentCache):
         if not work.wait(timeout):
             raise TimeoutError("Barrier timeout before benchmarking")
 
-        torch.accelerator.synchronize()
+        stream = torch.accelerator.current_stream(output.device.index)
+        torch.accelerator.synchronize(output.device.index)
 
         total_time = 0.0
 
         for i in range(nruns):
-            torch.accelerator.synchronize()
+            torch.accelerator.synchronize(output.device.index)
 
             start_evt = torch.Event(enable_timing=True)
             end_evt = torch.Event(enable_timing=True)
 
-            start_evt.record()
+            start_evt.record(stream)
             choice.benchmark_collective(*inputs, out=output)  # type: ignore[attr-defined]
-            end_evt.record()
+            end_evt.record(stream)
             end_evt.synchronize()
 
             total_time += start_evt.elapsed_time(end_evt)

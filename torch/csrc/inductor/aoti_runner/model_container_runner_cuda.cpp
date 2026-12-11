@@ -5,12 +5,21 @@ namespace torch::inductor {
 
 namespace {
 
+std::string resolve_device(const std::string& device_str) {
+  auto device = c10::Device(device_str);
+  if (!device.has_index()) {
+    device.set_index(c10::cuda::current_device());
+  }
+  return device.str();
+}
+
 // A null stream means the current CUDA stream.
 void* stream_or_current(void* stream_handle) {
   if (stream_handle != nullptr) {
     return stream_handle;
   }
-  return reinterpret_cast<void*>(c10::cuda::getCurrentCUDAStream().stream());
+  return reinterpret_cast<void*>(
+      c10::cuda::getCurrentCUDAStream(c10::cuda::current_device()).stream());
 }
 
 } // namespace
@@ -24,7 +33,7 @@ AOTIModelContainerRunnerCuda::AOTIModelContainerRunnerCuda(
     : AOTIModelContainerRunner(
           model_so_path,
           num_models,
-          device_str,
+          resolve_device(device_str),
           cubin_dir,
           run_single_threaded) {}
 
@@ -37,7 +46,7 @@ AOTIModelContainerRunnerCuda::AOTIModelContainerRunnerCuda(
     : AOTIModelContainerRunner(
           model_so_path,
           num_models,
-          device_str,
+          resolve_device(device_str),
           cubin_dir,
           constants) {}
 

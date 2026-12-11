@@ -296,15 +296,18 @@ def cudagraphs_inner(
     else:
         static_inputs = list(inputs)
 
+    devices = {x.device for x in inputs if isinstance(x, torch.Tensor) and x.is_cuda}
+    device = next(iter(devices)) if len(devices) == 1 else None
+
     # warmup
-    torch.cuda.synchronize()
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
+    torch.cuda.synchronize(device)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
     with torch.cuda.stream(stream):
         model(*inputs)
     stream.synchronize()
-    torch.cuda.current_stream().wait_stream(stream)
-    torch.cuda.synchronize()
+    torch.cuda.current_stream(device).wait_stream(stream)
+    torch.cuda.synchronize(device)
 
     # record
     num_rng_states = max(

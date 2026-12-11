@@ -2,7 +2,10 @@
 
 import dataclasses
 import os
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from datetime import timedelta
 
@@ -882,6 +885,75 @@ class TestStateDictStager(TestCase):
                 self.assertIsNotNone(metadata)
 
         stager.close()
+
+
+@instantiate_parametrized_tests
+class TestDefaultStager(TestCase):
+    @parametrize("asynchronous", [False, True])
+    def test_cpu_stage_does_not_create_stream(self, asynchronous):
+        state_dict = {"weight": torch.ones(4)}
+        stager = DefaultStager(
+            StagingOptions(
+                use_pinned_memory=False,
+                use_shared_memory=False,
+                use_async_staging=asynchronous,
+                use_non_blocking_copy=False,
+            )
+        )
+        try:
+            result = stager.stage(state_dict)
+            if asynchronous:
+                result = result.result(timeout=30)
+            self.assertIsNone(stager._staging_stream)
+            self.assertEqual(result, state_dict)
+        finally:
+            stager.close()
+
+    @unittest.skipIf(torch.version.hip is not None, "requires CUDA")
+    @unittest.skipIf(torch.cuda.device_count() < 2, "requires two CUDA GPUs")
+    @parametrize("asynchronous", [False, True])
+    @parametrize("non_blocking", [False, True])
+    @parametrize("mixed", [False, True])
+    def test_stage_preserves_unused_contexts(self, asynchronous, non_blocking, mixed):
+        if mixed and torch.cuda.device_count() < 3:
+            self.skipTest("requires three CUDA GPUs")
+        code = textwrap.dedent(
+            f"""
+            from types import SimpleNamespace
+            import torch
+            from torch.distributed.checkpoint.staging import DefaultStager, StagingOptions
+            from torch.testing._internal.common_utils import TestCase
+
+            case = TestCase()
+            tensor = torch.ones(4, device="cuda:1")
+            state_dict = {{"weight": tensor}}
+            if {mixed}:
+                state_dict["opaque"] = SimpleNamespace(weight=torch.ones(4, device="cuda:2"))
+            contexts = [1, 2] if {mixed} else [1]
+            stager = DefaultStager(StagingOptions(
+                use_pinned_memory=True,
+                use_shared_memory=False,
+                use_async_staging={asynchronous},
+                use_non_blocking_copy={non_blocking},
+            ))
+            try:
+                case.assertEqual(torch.cuda._primary_context_devices(), contexts)
+                result = stager.stage(state_dict)
+                if {asynchronous}:
+                    result = result.result(timeout=30)
+                case.assertEqual(torch.cuda._primary_context_devices(), contexts)
+                case.assertEqual(result["weight"], torch.ones(4))
+                if {mixed}:
+                    case.assertEqual(result["opaque"].weight, torch.ones(4))
+            finally:
+                stager.close()
+            case.assertEqual(torch.cuda._primary_context_devices(), contexts)
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class TestStagerStorageOffset(TestCase):

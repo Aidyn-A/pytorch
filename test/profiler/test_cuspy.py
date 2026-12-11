@@ -2570,6 +2570,23 @@ class TestCuspyHes(TestCase):
         self.addCleanup(core._reset_for_test)
         self.addCleanup(self.cuspy.stop)
 
+    @parametrize("active", [False, True])
+    def test_fence_preserves_unused_contexts(self, active):
+        from torch.profiler._cuspy import core
+
+        core.enable_hes_early()
+        self.cupti.get_timestamp.return_value = 123
+        with (
+            patch.object(
+                torch.cuda,
+                "_primary_context_devices",
+                return_value=[1] if active else [],
+            ),
+            patch.object(torch._C, "_cuda_synchronizeAllDevices") as synchronize,
+        ):
+            self.assertEqual(self.cuspy._fence_sync_point(), 123 if active else None)
+            self.assertEqual(synchronize.call_count, int(active))
+
     def test_hes_configuration_and_repeated_windows(self):
         from torch.profiler._cuspy import core
 

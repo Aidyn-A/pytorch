@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, TypeVar as _TypeVar
 
 import torch
 from torch._utils import _dummy_type
+from torch.cuda._utils import _get_device_index
 
 
 if TYPE_CHECKING:
@@ -161,8 +162,19 @@ class ExternalStream(Stream):
     """
 
     def __new__(cls, stream_ptr, device=None, **kwargs):
-        with torch.cuda.device(device):
-            return super().__new__(cls, stream_ptr=stream_ptr, **kwargs)
+        torch.cuda._lazy_init()
+        device_index = _get_device_index(device, optional=True)
+        if device_index < 0:
+            device_index = torch.cuda.current_device()
+        streamdata = torch._C._cuda_getStreamFromExternal(stream_ptr, device_index)
+        return super().__new__(
+            cls,
+            stream_ptr=stream_ptr,
+            stream_id=streamdata[0],
+            device_index=streamdata[1],
+            device_type=streamdata[2],
+            **kwargs,
+        )
 
 
 class Event(torch._C._CudaEventBase):

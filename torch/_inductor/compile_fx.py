@@ -2336,9 +2336,12 @@ def cudagraphify(
         compiled_fn = getattr(thread_local, "compiled_fn", None)
         if compiled_fn is None:
             accelerator = torch.accelerator.current_accelerator()
-            with dynamo_utils.preserve_rng_state(
-                device_type=None if accelerator is None else accelerator.type,
-                device_index=device_index,
+            with (
+                torch.accelerator.device_index(device_index),
+                dynamo_utils.preserve_rng_state(
+                    device_type=None if accelerator is None else accelerator.type,
+                    device_index=device_index,
+                ),
             ):
                 compiled_fn = cudagraphify_fn(model, new_inputs, static_input_idxs)  # type: ignore[arg-type]
             thread_local.compiled_fn = compiled_fn

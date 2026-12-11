@@ -318,6 +318,15 @@ class TestCreateCpuStateDictStorageOffset(TestCase):
         super().tearDown()
         dist.destroy_process_group()
 
+    @parametrize("share_memory", [False, True])
+    def test_cpu_state_dict_ignores_default_device(self, share_memory):
+        state_dict = {"scalar": torch.tensor(1), "dense": torch.ones(4)}
+        with torch.device("meta"):
+            staged = _create_cpu_state_dict(state_dict, share_memory=share_memory)
+        for key, tensor in staged.items():
+            self.assertEqual(tensor.device, torch.device("cpu"))
+            self.assertEqual(tensor.shape, state_dict[key].shape)
+
     @parametrize("pin_memory", [False, True])
     @parametrize("offset", [0, 4])
     def test_create_and_copy_cpu_state_dict(self, offset, pin_memory):

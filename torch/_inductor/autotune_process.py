@@ -1962,7 +1962,7 @@ class AutotuneProcessPool:
 
     def warm_up(self) -> Future[Any]:
         """
-        Submit a warmup job to eagerly spawn workers and initialize CUDA.
+        Submit a warmup job to eagerly start workers.
 
         This is optional - call it early to hide spawn latency.
         Returns the warmup future which can be ignored or awaited.
@@ -2045,10 +2045,6 @@ def _init_autotune_subprocess(fp32_precision: str) -> bool:
     Warmup function run in the autotune subprocess.
     """
     import torch
-
-    # Initialize dummy tensor for CUDA context
-    if torch.cuda.is_available():
-        torch.zeros(1, device="cuda")
 
     torch.backends.cuda.matmul.fp32_precision = fp32_precision
 

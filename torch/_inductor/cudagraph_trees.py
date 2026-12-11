@@ -1340,7 +1340,7 @@ class CUDAGraphNode:
             self.debug_check_invariants_after_invocation()
 
         if config.triton.force_cudagraph_sync:
-            torch.accelerator.synchronize()
+            torch.accelerator.synchronize(self.device)
 
         # Reset this to run the check in the future
         self.static_inputs_stable = False
@@ -2041,8 +2041,8 @@ class CUDAGraphNode:
         copy over the tensor values.
         """
 
-        torch.accelerator.synchronize()
-        self.stream.wait_stream(torch.accelerator.current_stream())
+        torch.accelerator.synchronize(self.device)
+        self.stream.wait_stream(torch.accelerator.current_stream(self.device))
         recording_inputs: list[InputType] = []
 
         with (
@@ -2300,7 +2300,7 @@ def check_memory_pool(
     # at this point we are past the fast-path. we have seen rare cases where a dead tensor is dead,
     # but hasn't been gc'd yet, and gives false positive for allocated_not_in_live_storages
     gc.collect()
-    torch.accelerator.synchronize()
+    torch.accelerator.synchronize(device)
 
     segments = get_cudagraph_segments(pool_id)
 
@@ -2906,7 +2906,7 @@ class CUDAGraphTreeManager:
                 graph_id.id,
                 format_inputs_log(new_inputs),
             )
-            torch.accelerator.synchronize()
+            torch.accelerator.synchronize(self.device_index)
             node = CUDAGraphNode(
                 self.ids_to_funcs[function_id],
                 graph_id,
@@ -2928,7 +2928,7 @@ class CUDAGraphTreeManager:
             self.current_node = node
             self.path_state = ExecutionState.RECORDING
             self.update_generation()
-            torch.accelerator.synchronize()
+            torch.accelerator.synchronize(self.device_index)
             return node.run_first_inputs(new_inputs)
 
     def execute_node(
